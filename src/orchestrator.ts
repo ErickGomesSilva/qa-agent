@@ -41,6 +41,21 @@ import { emitCoverageReportTerminal, writeCoverageReport } from "./coverage-repo
 import { displayReportInTerminal } from "./open-report.ts";
 import type { CoverageAuditResult } from "./coverage-types.ts";
 import { runTriageAgent } from "./triage-agent.ts";
+import { join } from "node:path";
+import { hasPendingGeneration, loadRoteiro } from "./generate-agent.ts";
+import { verifyAndFixCase } from "./fix-loop.ts";
+import { beginMission, checkGate, finishMission, hashInput, startPhase } from "./mission-state.ts";
+import {
+  budgetExceeded,
+  budgetUsd,
+  formatTotals,
+  formatUsd,
+  resetUsage,
+  setUsagePhase,
+  spentUsd,
+  usageSnapshot,
+  writeUsageReport,
+} from "./llm/usage.ts";
 import {
   loadProductFindings,
   mergeProductFindings,
@@ -174,8 +189,13 @@ export function isCancelRequested(id: string): boolean {
   return cancelled.has(id);
 }
 
+type PauseReason = "usuario" | "orcamento";
+
 class UserPauseError extends Error {
-  constructor(message = "pausa solicitada pelo usuário") {
+  constructor(
+    message = "pausa solicitada pelo usuário",
+    readonly reason: PauseReason = "usuario",
+  ) {
     super(message);
     this.name = "UserPauseError";
   }
@@ -185,10 +205,43 @@ function throwIfCancelled(run: OrchestratorRun): void {
   if (cancelled.has(run.id)) throw new UserPauseError();
 }
 
-function finishUserPause(run: OrchestratorRun, log: (line: string) => void): void {
+/** Fase atual (para o estado da missão e para o livro-caixa de custo). */
+let currentPhaseId = "";
+
+/**
+ * Checkpoint: ponto seguro entre fases. Pausa se o usuário pediu (P/Esc) ou se o
+ * orçamento (QA_BUDGET_USD) estourou; senão abre a próxima fase no ESTADO.json.
+ */
+function checkpoint(run: OrchestratorRun, phaseId: string): void {
+  throwIfCancelled(run);
+  if (budgetExceeded()) {
+    throw new UserPauseError(
+      `orçamento atingido: ${formatUsd(spentUsd())} de ${formatUsd(budgetUsd() ?? 0)} (QA_BUDGET_USD)`,
+      "orcamento",
+    );
+  }
+  currentPhaseId = phaseId;
+  startPhase(phaseId);
+  setUsagePhase(phaseId);
+}
+
+function isBudgetError(err: unknown): boolean {
+  return (err as { name?: string } | undefined)?.name === "BudgetExceededError";
+}
+
+function finishUserPause(
+  run: OrchestratorRun,
+  log: (line: string) => void,
+  reason: PauseReason = "usuario",
+  detail?: string,
+): void {
   cancelled.delete(run.id);
   run.status = "paused_user";
-  run.error = "Pausa solicitada pelo usuário";
+  run.error = reason === "orcamento" ? `Pausa por orçamento: ${detail ?? ""}` : "Pausa solicitada pelo usuário";
+  if (reason === "orcamento") {
+    log(`⏸ ${detail ?? "orçamento atingido"} — aumente QA_BUDGET_USD e dê Enter para retomar do checkpoint`);
+  }
+  finishMission("pausada", { motivo: reason, fase: currentPhaseId, at: new Date().toISOString(), detalhe: detail });
   log("pausa: interrompendo no checkpoint — gravando CONTINUAR.md");
   try {
     const guide = writeContinuarGuide(run, "user_pause");
@@ -290,24 +343,79 @@ export async function startRun(
   };
   secrets.set(run.id, creds);
   saveRun(run);
+  resetUsage();
+  currentPhaseId = "";
+  beginMission(run.id, mode, phasesForMode(mode));
 
-  const done = loop(run, opts.onLog).catch((err) => {
-    const log = bindLog(run, opts.onLog);
-    if (err instanceof UserPauseError || cancelled.has(run.id)) {
-      finishUserPause(run, log);
-      return;
-    }
-    recordFatal(run, log, err instanceof Error ? err.message : String(err));
-  }).finally(() => {
-    secrets.delete(run.id);
-    cancelled.delete(run.id);
-  });
+  const done = loop(run, opts.onLog)
+    .then(() => {
+      const paused = /^(paused_|aguardando)/.test(run.status);
+      if (run.status === "error") finishMission("falhou");
+      else if (!paused) finishMission("concluida");
+    })
+    .catch((err) => {
+      const log = bindLog(run, opts.onLog);
+      if (err instanceof UserPauseError) {
+        finishUserPause(run, log, err.reason, err.reason === "orcamento" ? err.message : undefined);
+        return;
+      }
+      if (isBudgetError(err)) {
+        finishUserPause(run, log, "orcamento", err instanceof Error ? err.message : String(err));
+        return;
+      }
+      if (cancelled.has(run.id)) {
+        finishUserPause(run, log);
+        return;
+      }
+      finishMission("falhou");
+      recordFatal(run, log, err instanceof Error ? err.message : String(err));
+    })
+    .finally(() => {
+      const log = bindLog(run, opts.onLog);
+      try {
+        const snap = usageSnapshot();
+        if (snap.total.calls || snap.total.unmetered) {
+          writeUsageReport(join(scriptsDir(), "falhas", "CUSTO.json"));
+          log(`custo LLM estimado da rodada: ${formatTotals(snap.total)} — detalhe em scripts/falhas/CUSTO.md`);
+        }
+      } catch (e) {
+        log(`aviso: nao gravou CUSTO.json (${e instanceof Error ? e.message : String(e)})`);
+      }
+      secrets.delete(run.id);
+      cancelled.delete(run.id);
+    });
 
   if (opts.wait) {
     await done;
     return getRun(run.id) ?? run;
   }
   return run;
+}
+
+/** Fases que cada etapa realmente percorre (as outras nem aparecem na tela). */
+function phasesForMode(mode: RunMode): string[] {
+  switch (mode) {
+    case "map-roteiro":
+      return ["requisitos", "mapa"];
+    case "scripts":
+      return ["requisitos", "mapa", "geracao"];
+    case "tests-only":
+      return ["requisitos", "auditoria", "massa", "playwright", "relatorios"];
+    case "full":
+      return [
+        "requisitos",
+        "mapa",
+        "geracao",
+        "logica",
+        ...(config.tourEnabled ? ["jornada"] : []),
+        "auditoria",
+        "massa",
+        "playwright",
+        "relatorios",
+      ];
+    default:
+      return ["requisitos"];
+  }
 }
 
 function bindLog(
@@ -436,6 +544,30 @@ async function tryRunK6Phase(
   }
 }
 
+/**
+ * Ponto de aprovação (QA_APROVAR=roteiro,specs). Para a rodada pedindo revisão;
+ * o próximo Enter com o mesmo conteúdo conta como aprovado. Devolve true se parou.
+ */
+function awaitApproval(
+  run: OrchestratorRun,
+  log: (line: string) => void,
+  gate: string,
+  hash: string,
+  lines: string[],
+): boolean {
+  if (checkGate(gate, hash) === "seguir") return false;
+  run.status = "aguardando_aprovacao";
+  for (const l of lines) log(`⏸ ${l}`);
+  finishMission("pausada", { motivo: "aprovacao", fase: gate, at: new Date().toISOString() });
+  saveRun(run);
+  try {
+    emitResumeGuide(run, log);
+  } catch {
+    /* guia é opcional aqui */
+  }
+  return true;
+}
+
 async function loop(run: OrchestratorRun, onLog?: (line: string) => void): Promise<void> {
   const log = bindLog(run, onLog);
   const creds = secrets.get(run.id);
@@ -448,6 +580,7 @@ async function loop(run: OrchestratorRun, onLog?: (line: string) => void): Promi
   }
 
   log(`sincronizando requisitos → ${workspaceDir()}/requisitos`);
+  checkpoint(run, "requisitos");
   log("▸ fase: Preparacao — sincronizando requisitos");
   syncRequisitos(run.requisitosPath);
   runReqSync(log);
@@ -600,6 +733,7 @@ async function loop(run: OrchestratorRun, onLog?: (line: string) => void): Promi
     if (run.regenerate) log("R ignorado na etapa testes — não refaz mapa nem specs");
     log("etapa testes — pulando mapa, roteiro, geração de specs e agente de lógica");
   } else {
+  checkpoint(run, "mapa");
   run.status = "exploring_logic";
   saveRun(run);
   log("▸ fase: Mapa por perfil — Playwright (menu, controles, HTTP 4xx) antes de gerar specs");
@@ -629,14 +763,29 @@ async function loop(run: OrchestratorRun, onLog?: (line: string) => void): Promi
     return;
   }
 
+  const roteiroAtual = loadRoteiro();
+  if (
+    roteiroAtual &&
+    awaitApproval(run, log, "roteiro", hashInput(roteiroAtual.linhas), [
+      `aprovação: revise scripts/falhas/ROTEIRO.json (${roteiroAtual.linhas.length} linha(s)) antes de gerar specs.`,
+      'Enter na Missão de novo = aprovado; a geração começa. Para desligar, tire "roteiro" de QA_APROVAR.',
+    ])
+  ) {
+    return;
+  }
+
+  checkpoint(run, "geracao");
   const specsBefore = listSpecFiles();
-  if (specsBefore.length === 0 || run.regenerate) {
+  const pendingGen = specsBefore.length > 0 && !run.regenerate && hasPendingGeneration();
+  if (specsBefore.length === 0 || run.regenerate || pendingGen) {
     run.status = "generating_scripts";
     saveRun(run);
     log(
       specsBefore.length === 0
         ? "sem scripts — disparando agente para escrever Playwright a partir do roteiro + requisitos"
-        : "regenerate=true — agente vai reescrever os scripts",
+        : run.regenerate
+          ? "regenerate=true — agente vai reescrever os scripts"
+          : "retomando geração: há US sem spec ou com geração interrompida",
     );
     log("▸ fase: Gerando specs — agente IA (ROTEIRO.json + MAPA-PERFIL + requisitos)");
     await runGenerateAgent({
@@ -660,6 +809,16 @@ async function loop(run: OrchestratorRun, onLog?: (line: string) => void): Promi
     return;
   }
 
+  if (
+    awaitApproval(run, log, "specs", hashInput(listSpecFiles().map((f) => f.replace(/\\/g, "/")).sort()), [
+      "aprovação: revise os specs em scripts/tests e o relatório de cobertura antes de rodar o Playwright.",
+      'Enter na Missão de novo = aprovado. Para desligar, tire "specs" de QA_APROVAR.',
+    ])
+  ) {
+    return;
+  }
+
+  checkpoint(run, "logica");
   if (run.skipLogicAgent) {
     log("retomada: pulando agente de lógica / RNs (CONTINUAR.md)");
   } else if (!explore) {
@@ -673,6 +832,7 @@ async function loop(run: OrchestratorRun, onLog?: (line: string) => void): Promi
   }
   throwIfCancelled(run);
 
+  if (config.tourEnabled) checkpoint(run, "jornada");
   if (config.tourEnabled && !run.skipTour) {
     run.status = "touring";
     saveRun(run);
@@ -690,6 +850,7 @@ async function loop(run: OrchestratorRun, onLog?: (line: string) => void): Promi
   throwIfCancelled(run);
   }
 
+  checkpoint(run, "auditoria");
   log("▸ fase: Auditoria — classificando cobertura dos CAs");
   const audit = await runCoverageAuditPhase(run, log);
   await finalizeCoverageReport(run, audit, log);
@@ -709,6 +870,7 @@ async function loop(run: OrchestratorRun, onLog?: (line: string) => void): Promi
     if (creds.accessCount > 1) log(`credenciais: ${creds.accessCount} acesso(s) configurados`);
   }
 
+  checkpoint(run, "massa");
   if (config.massaGenerateEnabled) {
     log("▸ fase: Massa — sincronizando dados de teste (dados.json / dados.md)");
     await prepareMassaForRun({
@@ -729,6 +891,7 @@ async function loop(run: OrchestratorRun, onLog?: (line: string) => void): Promi
     onLog: log,
   });
 
+  checkpoint(run, "playwright");
   const resumeLimit = config.testeResumeLimit;
   const maxLoops = 80;
   const stuck: StuckCase[] = [];
@@ -779,6 +942,8 @@ async function loop(run: OrchestratorRun, onLog?: (line: string) => void): Promi
     } else {
       run.status = "passed";
     }
+    startPhase("relatorios");
+    setUsagePhase("relatorios");
     if (kind === "empty") log("sem testes restantes no recorte — encerrando");
     if (stuck.length) {
       log(`NÃO FINALIZADO (${stuck.length}): casos que esgotaram ${resumeLimit} retomadas TESTE`);
@@ -886,6 +1051,63 @@ async function loop(run: OrchestratorRun, onLog?: (line: string) => void): Promi
       log("⚠ INCONCLUSIVO — suíte parada; evidência insuficiente para classificar.");
     }
     saveRun(run);
+
+    if (triage.classe === "TESTE" && run.autoResumeOnTeste && failure?.grepHint) {
+      // Corretor de trecho: valida só este caso; se ainda falhar, um sub-agente corrige o test().
+      const grepCaso = failure.grepHint;
+      const fix = await verifyAndFixCase({
+        failure,
+        e2eDir: run.e2eDir,
+        limit: resumeLimit,
+        onLog: log,
+        shouldAbort: () => cancelled.has(run.id),
+        runCase: (subdir) =>
+          runPlaywright({
+            e2eDir: run.e2eDir,
+            grep: grepCaso,
+            runId: run.id,
+            subdir: `r${run.rounds}-${subdir}`,
+            env: mergePlaywrightEnvWithMassa(creds),
+            onLog: log,
+            shouldAbort: () => cancelled.has(run.id),
+          }),
+      });
+      throwIfCancelled(run);
+      const key = failureKey(failure);
+      if (key === sameKey) sameAttempts += 1;
+      else {
+        sameKey = key;
+        sameAttempts = 1;
+      }
+      if (fix.kind === "passou" && sameAttempts < resumeLimit) {
+        log(`TESTE corrigido e validado isoladamente (${fix.tentativas} reexecução(ões)) — retomando suíte`);
+        continue;
+      }
+      if (fix.kind === "regra") {
+        log(`⚠ ${fix.classe} na reexecução do caso — ${fix.motivo}`);
+        run.status = fix.classe === "AMBIENTE" ? "paused_ambiente" : "paused_massa";
+        persistArtifacts(pw);
+        await finalizeCoverageReport(run, audit, log, pw);
+        try {
+          emitResumeGuide(run, log);
+        } catch (err) {
+          log(`aviso: nao gravou RETOMAR.md (${err instanceof Error ? err.message : String(err)})`);
+        }
+        return;
+      }
+      const item = stuckFromFailure(failure, fix.tentativas, resumeLimit);
+      if (fix.kind === "possivel-produto") item.reason = `Corretor suspeita de PRODUTO — revisar: ${fix.motivo}`;
+      else if (fix.kind === "falhou") item.reason = `Corretor não estabilizou: ${fix.motivo}`;
+      else item.reason = `Passa isolado mas volta a falhar na suíte (instável) — ${sameAttempts} vez(es)`;
+      stuck.push(item);
+      run.stuckCases = stuck;
+      const sid = [item.us, item.ca].filter(Boolean).join(" ") || item.title.slice(0, 80);
+      log(`NÃO FINALIZADO ★ ${sid} — ${item.reason}`);
+      log("seguindo para a próxima US (grep-invert atualizado)");
+      sameKey = "";
+      sameAttempts = 0;
+      continue;
+    }
 
     if (triage.classe === "TESTE" && triage.corrigiuTeste && run.autoResumeOnTeste) {
       const key = failureKey(failure);

@@ -1,4 +1,7 @@
 import type { LlmModel, LlmProvider } from "../llm/types.ts";
+import { costChip, missionPanelLines } from "./mission-panel.ts";
+import { subscribeUsage, usageSnapshot, formatTotals } from "../llm/usage.ts";
+import { subscribeMissionState } from "../mission-state.ts";
 import {
   cycleLlmProvider,
   defaultBaseUrl,
@@ -487,7 +490,13 @@ function boardLines(state: State, width: number): string[] {
     lines.push(ink(w, theme.muted));
   }
   lines.push("");
-  for (const st of getSteps().filter((x) => x.id !== "app")) {
+  const configSteps = getSteps().filter((x) => x.id !== "app" && x.id !== "resumos" && x.id !== "agente");
+  const configOk = missingConfig().length === 0;
+  if (configOk) {
+    // Configuração é feita uma vez: aqui vira uma linha, e o espaço vai para a missão.
+    lines.push(`${ink("◆", theme.ok)} ${ink("Configuração completa", theme.fg)} ${ink(`(F1–F${configSteps.length} para revisar)`, theme.muted)}`);
+  }
+  for (const st of configOk ? [] : getSteps().filter((x) => x.id !== "app")) {
     const optional = st.id === "opcoes" || st.id === "webhook";
     const on = st.done || optional;
     const lamp = on ? ink("◆", theme.ok) : ink("○", theme.warn);
@@ -513,7 +522,11 @@ function boardLines(state: State, width: number): string[] {
   }
   const miss = missingConfig();
   lines.push("");
-  const recent = state.reports.slice(0, 3);
+  if (!miss.length) {
+    lines.push(...missionPanelLines({ width, tick: state.tick, maxUnits: state.running ? 8 : 5 }));
+    lines.push("");
+  }
+  const recent = state.running ? [] : state.reports.slice(0, 3);
   if (recent.length) {
     lines.push(ink(t("app.recentReports"), theme.muted));
     for (const r of recent) {
@@ -840,6 +853,8 @@ function renderAgenteTab(state: State, width: number, rows: number): string[] {
       snap.active ? theme.ok : theme.muted,
     ),
   );
+  const usage = usageSnapshot();
+  if (usage.total.calls) lines.push(ink(`  custo da rodada: ${formatTotals(usage.total)}`, theme.muted));
   lines.push(
     ink(`  ${state.agentFollow ? t("agente.followOn") : t("agente.followOff")}`, theme.muted),
   );
@@ -885,7 +900,7 @@ function render(state: State): string {
   const live = state.running || state.spin || state.modelsLoading;
 
   const head: string[] = [
-    wordmark(width, getLocale(), armed, required.length, state.tick, live),
+    wordmark(width, getLocale(), armed, required.length, state.tick, live, costChip()),
     tagline(width),
     tabRail(steps, state.tab, width),
     fill(ink("━".repeat(width), theme.border), width),
@@ -1646,6 +1661,8 @@ export async function runTui(): Promise<void> {
   };
 
   let stopKeys: () => void = () => {};
+  const unsubUsage = subscribeUsage(() => schedulePaint(state, false));
+  const unsubMission = subscribeMissionState(() => schedulePaint(state, false));
   const unsubAgent = subscribeAgentTelemetry(() => {
     if (state.agentFollow || STEPS[state.tab] === "agente" || state.running) {
       schedulePaint(state, false);
@@ -1662,6 +1679,8 @@ export async function runTui(): Promise<void> {
     const exit = () => {
       clearInterval(spinTimer);
       unsubAgent();
+      unsubUsage();
+      unsubMission();
       stopKeys();
       restore();
       resolve();

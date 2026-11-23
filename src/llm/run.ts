@@ -4,19 +4,45 @@ import { runCursorAgent, listCursorModels } from "./cursor.ts";
 import { listAnthropicModels, runAnthropicAgent } from "./anthropic.ts";
 import { listOpenAiModels, runOpenAiAgent } from "./openai.ts";
 import { defaultBaseUrl, isOpenAiCompatible } from "./presets.ts";
-import type { LlmAgentOpts, LlmAgentResult, LlmModel, LlmProvider } from "./types.ts";
+import type { LlmAgentOpts, LlmAgentResult, LlmModel, LlmProvider, LlmRole } from "./types.ts";
+import { LLM_PRESETS } from "./presets.ts";
 
 export function llmApiKey(): string {
   return (config.llmApiKey || config.cursorApiKey).trim();
 }
 
-export function llmModel(): string {
-  return (config.llmModel || config.cursorModel).trim();
+/**
+ * Modelo do papel: LLM_MODEL_<PAPEL> (ex.: LLM_MODEL_TRIAGEM=claude-haiku-5-5) ou o modelo da F2.
+ * Papéis "baratos" (triagem, corretor, massa, auditor) também aceitam LLM_MODEL_BARATO.
+ */
+export function llmModel(role?: LlmRole): string {
+  const base = (config.llmModel || config.cursorModel).trim();
+  if (!role || role === "geral") return base;
+  const specific = (process.env[`LLM_MODEL_${role.toUpperCase()}`] ?? "").trim();
+  if (specific) return specific;
+  const cheapRoles: LlmRole[] = ["triagem", "corretor", "massa", "auditor"];
+  const cheap = (process.env.LLM_MODEL_BARATO ?? "").trim();
+  if (cheap && cheapRoles.includes(role)) return cheap;
+  return base;
+}
+
+/**
+ * URL base efetiva. Se o LLM_BASE_URL salvo for o padrão de OUTRO provedor
+ * (ex.: sobrou https://api.openai.com/v1 e o provedor agora é Claude), usa o do provedor atual.
+ */
+export function resolveBaseUrl(provider: LlmProvider, saved: string, explicit?: string): string {
+  const own = defaultBaseUrl(provider);
+  const url = (explicit || saved || "").trim().replace(/\/$/, "");
+  if (!url) return own;
+  const foreign = LLM_PRESETS.some(
+    (p) => p.id !== provider && p.id !== "custom" && p.baseUrl && p.baseUrl.replace(/\/$/, "") === url,
+  );
+  if (foreign && provider !== "custom" && own) return own;
+  return url;
 }
 
 function resolvedBase(explicit?: string): string {
-  const url = (explicit || config.llmBaseUrl || defaultBaseUrl(config.llmProvider)).trim();
-  return url || defaultBaseUrl(config.llmProvider);
+  return resolveBaseUrl(config.llmProvider, config.llmBaseUrl, explicit);
 }
 
 export async function listLlmModels(): Promise<LlmModel[]> {
@@ -29,12 +55,12 @@ export async function listLlmModels(): Promise<LlmModel[]> {
 
 export async function runLlmAgent(opts: LlmAgentOpts): Promise<LlmAgentResult> {
   const key = llmApiKey();
-  const model = llmModel();
+  const model = llmModel(opts.role);
   if (!key) throw new Error("API key ausente (F1)");
   if (!model) throw new Error("Modelo ausente (F2)");
   const onLog = wrapAgentOnLog(opts.onLog);
   beginAgentSession({ provider: config.llmProvider, model });
-  onLog(`provedor=${config.llmProvider} model=${model}`);
+  onLog(`provedor=${config.llmProvider} model=${model}${opts.role ? ` papel=${opts.role}` : ""}${opts.unit ? ` unidade=${opts.unit}` : ""}`);
   const next = { ...opts, onLog };
   try {
     if (config.llmProvider === "cursor") return await runCursorAgent(key, model, next);

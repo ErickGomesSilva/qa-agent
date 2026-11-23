@@ -38,6 +38,7 @@ export async function runMassaGenerateAgent(opts: {
     }),
     cwd: workspaceDir(),
     onLog: opts.onLog,
+    role: "massa",
   });
 
   data = loadMassaData();

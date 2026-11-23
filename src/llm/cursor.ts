@@ -2,6 +2,14 @@ import "../cursor-sdk-init.ts";
 import { Agent, Cursor, CursorAgentError } from "@cursor/sdk";
 import { loadMcpServers } from "../mcp.ts";
 import type { LlmAgentOpts, LlmAgentResult, LlmModel } from "./types.ts";
+import { recordUnmetered } from "./usage.ts";
+
+/** Marca que o run já foi aceito pelo servidor: refazer depois disso cobraria duas vezes. */
+class RunStartedError extends Error {
+  constructor(readonly inner: unknown) {
+    super(inner instanceof Error ? inner.message : String(inner));
+  }
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -108,7 +116,19 @@ async function runCursorAgentOnce(
   opts.onLog(`agentId=${agent.agentId}`);
 
   const run = await agent.send(prompt);
+  recordUnmetered();
   opts.onLog(`runId=${run.id}`);
+  try {
+    return await finishCursorRun(run, opts);
+  } catch (err) {
+    throw new RunStartedError(err);
+  }
+}
+
+async function finishCursorRun(
+  run: Awaited<ReturnType<Awaited<ReturnType<typeof Agent.create>>["send"]>>,
+  opts: LlmAgentOpts,
+): Promise<LlmAgentResult> {
   opts.onLog(`▸ fase: Agente IA — runId=${run.id} (aguarde)`);
 
   const text = await consumeAgentStream(run, opts);
@@ -148,6 +168,10 @@ export async function runCursorAgent(
     try {
       return await runCursorAgentOnce(apiKey, model, opts, attempt);
     } catch (err) {
+      if (err instanceof RunStartedError) {
+        // O run já rodou (e foi cobrado): não repete o trabalho inteiro.
+        throw wrapCursorError(err.inner);
+      }
       lastErr = err;
       if (attempt < maxAttempts && isAgentNetworkError(err)) {
         opts.onLog(

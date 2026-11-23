@@ -3,6 +3,7 @@ import { runLlmAgent } from "./llm/run.ts";
 import { buildDeepenPrompt } from "./prompt-deepen.ts";
 import type { SpecAuditFinding } from "./coverage-types.ts";
 import { workspaceDir } from "./workspace.ts";
+import { delegarTool, makeDelegationHandler } from "./subagents.ts";
 
 export async function runDeepenAgent(opts: {
   baseUrl: string;
@@ -27,6 +28,10 @@ export async function runDeepenAgent(opts: {
     }),
     cwd: workspaceDir(),
     onLog: opts.onLog,
+    role: "aprofundar",
+    unit: "aprofundar",
+    extraTools: [delegarTool()],
+    toolHandler: makeDelegationHandler({ parent: "aprofundar", onLog: opts.onLog }),
   });
 
   return { runId: result.id, targeted: batch.length };

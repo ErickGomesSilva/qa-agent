@@ -4,6 +4,29 @@ All notable changes to QA Agent. Format based on [Keep a Changelog](https://keep
 
 The repository has no release tags yet: each version below is mapped from the `package.json` version at the time of the commit, and the date is the commit date.
 
+## [1.10.0] — 2026-11-23
+
+### Added
+- Cost ledger: tokens and estimated cost per phase and per sub-agent, shown in the header, on F8 and F10, and written to `scripts/falhas/CUSTO.md` / `CUSTO.json`.
+- `QA_BUDGET_USD`: pauses at the next checkpoint when the estimated cost reaches the budget.
+- Model per role (`LLM_MODEL_GERACAO`, `LLM_MODEL_TRIAGEM`, `LLM_MODEL_BARATO`, …).
+- Mission state `scripts/falhas/ESTADO.json` with explicit checkpoints and work units; F8 shows phases, cost and sub-agents live.
+- Sub-agents: spec generation runs one `gerador-us` sub-agent per US (in parallel, `QA_SUBAGENTES_PARALELOS`), with clean context; units already done with the same input are reused on resume.
+- Snippet fixer: after a TESTE triage, only that case is re-run; if it still fails, a `corretor-trecho` sub-agent fixes just that `test()`.
+- `delegar` tool for the generation, business-rule and deepen agents (one level, `QA_MAX_DELEGACOES`).
+- Approval gates `QA_APROVAR=roteiro,specs`.
+- Rule-based pre-triage (network, DNS, certificate, missing Chromium, empty E2E credential) without calling the LLM.
+- Tools `read_json` (pointer/filter), `edit_file` (targeted edit) and paged `read_file`.
+
+### Changed
+- Claude: prompt caching on system, tools and history; no `temperature` (current models reject sampling parameters); `max_tokens` 16000; usage read from every response.
+- OpenAI-compatible: `temperature` only when `LLM_TEMPERATURE` is set; usage (including cached tokens) recorded.
+- Tool results capped at 24k characters with instructions to read a smaller slice (was 60–80k).
+- Cursor: a run that already started is no longer repeated on a network error (it was billed twice).
+- A saved `LLM_BASE_URL` that belongs to another provider is ignored in favor of the current provider's URL.
+- Interrupted generation resumes the missing US on the next run instead of being skipped because some specs exist.
+- With configuration complete, F8 collapses the F1–F7 checklist into one line and shows the mission panel.
+
 ## [1.9.1] — 2026-10-09
 
 ### Changed

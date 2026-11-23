@@ -157,7 +157,7 @@ A **full** run does, in order:
 1. Sync `requisitos/` (and write `SYNC-DIFF.json`: new / changed / orphan CAs).
 2. **Per-profile map** (Playwright, no LLM) → `MAPA-PERFIL.json`. One crawl per F5 account; records menu, visible/missing controls and same-origin HTTP **401/403** (not only 5xx).
 3. **Join** requirements ∩ map ∩ F5 labels → `ROTEIRO.json` (`us`, `ca`, `perfil`, `onde`, `fazer`, `esperado`, `specHint`).
-4. **Generate** specs from roteiro + map + requirements. Skipped if specs already exist, unless **Redo** is on in F7.
+4. **Generate** specs from roteiro + map + requirements, one sub-agent per US. Only US without a spec or with interrupted generation are generated, unless **Redo** is on in F7.
 5. Audit, runtime mass, Playwright, triage.
 6. Reports: `COBERTURA-RESUMO-<slug>.md` + **`PROBLEMAS.md`** (blockers, failures, product bugs, HTTP 4xx from the map, CAs without spec, stubs).
 7. On a **fatal** error (agent crashed, loop limit…): `FALHA-FATAL.md` with where it stopped and next steps.
@@ -172,6 +172,28 @@ A **full** run does, in order:
 | 2 | Map+route | Steps 1–3 | `ROTEIRO.json` |
 | 3 | Scripts | Steps 1–4; **Redo** rewrites specs without a new crawl | Specs written (no Playwright) |
 | 4 | Tests | Playwright + triage on existing specs | Reports. Fails if `scripts/tests` is empty |
+
+### Checkpoints, sub-agents and resuming
+
+Every run writes `scripts/falhas/ESTADO.json`: the **phases** (checkpoints) and the **work units** (one sub-agent per US, one fix per case). F8 shows it live: ✓ done, ⠙ running, ⏸ paused, ✖ failed, – skipped, with time and cost per phase.
+
+- **Generation per US.** With `ROTEIRO.json`, each US becomes a `gerador-us` sub-agent with a clean context (only that US's route rows and acceptance criteria). `QA_SUBAGENTES_PARALELOS` run at once (default 2). Each writes `scripts/tests/US_X.spec.ts` and `scripts/falhas/cobertura-parts/US_X.json`; the orchestrator merges the parts into `cobertura.json`.
+- **Resume without paying twice.** A unit done with the same input (hash) does not run again. If generation stops midway, the next Enter generates **only** the missing US, no **Redo** needed.
+- **Snippet fixer.** When triage says TESTE, the orchestrator re-runs **only that case**. If it still fails, a `corretor-trecho` sub-agent gets only the failing `test()`, the error, the criterion and the page snapshot (`error-context.md`) and fixes it with a targeted edit. After `TESTE_RESUME_LIMIT` attempts the case goes to quarantine.
+- **Delegate.** The generation (no route file), business-rule and deepen agents have a `delegar` tool: they hand a large piece of work to a specialist (`gerador-us`, `corretor-trecho`, `leitor`) and get only a summary back. One level deep, at most `QA_MAX_DELEGACOES` per session.
+- **Budget.** `QA_BUDGET_USD` pauses the run at the next checkpoint when the estimated cost reaches it. Raise it and press Enter to resume.
+- **Approval.** `QA_APROVAR=roteiro,specs` pauses before generating specs and/or before Playwright so you can review. The next Enter (same content) counts as approval.
+
+### Cost
+
+Every LLM call is counted per phase and per sub-agent. At the end of the run the tool writes `scripts/falhas/CUSTO.md` / `CUSTO.json`, and the total shows in the header and on F10. The amount is **estimated** from the built-in price table (or `LLM_PRICE_INPUT` / `LLM_PRICE_OUTPUT`); the Cursor provider does not report tokens.
+
+What lowers the cost:
+
+- **Prompt caching** on Claude: the skill and tools are billed at about 10% on later rounds; the history is cached too.
+- **Partial reads**: `read_file` returns up to 300 lines at a time; `read_json` reads only the needed slice of `ROTEIRO.json` / `MAPA-PERFIL.json`; `edit_file` fixes a snippet instead of rewriting the file.
+- **Rule-based pre-triage**: network, DNS, certificate, missing Chromium or empty E2E credential failures are classified without the LLM (AMBIENTE / MASSA).
+- **Model per role**: `LLM_MODEL_GERACAO` for generation and `LLM_MODEL_BARATO` for triage, fixing and test data.
 
 ### Reusing map and roteiro
 

@@ -81,13 +81,17 @@ export async function runPlaywright(opts: {
   onLog?: (line: string) => void;
   grepInvert?: string;
   shouldAbort?: () => boolean;
+  /** Pasta própria dentro de data/runs/<runId>/ (ex.: reexecução de um caso só). */
+  subdir?: string;
 }): Promise<PlaywrightOutcome> {
   const cli = playwrightCli();
   if (!existsSync(cli)) {
     throw new Error(`Playwright CLI não encontrado em ${cli}. Rode npm install no QA-Agent.`);
   }
 
-  const outDir = join(config.dataDir, "runs", opts.runId);
+  const outDir = opts.subdir
+    ? join(config.dataDir, "runs", opts.runId, opts.subdir)
+    : join(config.dataDir, "runs", opts.runId);
   mkdirSync(outDir, { recursive: true });
   const rawJsonPath = join(outDir, "playwright.json");
   const logPath = join(outDir, "playwright.log");

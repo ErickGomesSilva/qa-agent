@@ -7,6 +7,7 @@ import { stagePlaywrightEvidence } from "./playwright-evidence.ts";
 import { buildTriagePrompt } from "./prompt.ts";
 import type { PlaywrightOutcome, TriageClass, TriageResult } from "./types.ts";
 import { config } from "./config.ts";
+import { preTriage } from "./pre-triage.ts";
 
 function parseClasse(raw: unknown): TriageClass {
   const v = String(raw ?? "").toUpperCase();
@@ -70,6 +71,32 @@ export function writeAmbienteTriage(
   return result;
 }
 
+/** Triagem decidida por regra (sem LLM): AMBIENTE ou MASSA óbvios. */
+export function writeRuleTriage(
+  e2eDir: string,
+  opts: { classe: "AMBIENTE" | "MASSA"; us?: string; ca?: string; resumo: string; regra: string },
+): TriageResult {
+  if (opts.classe === "AMBIENTE") {
+    const r = writeAmbienteTriage(e2eDir, { us: opts.us, ca: opts.ca, resumo: opts.resumo });
+    return { ...r, agentId: "regra", runId: `regra:${opts.regra}` };
+  }
+  const falhas = join(e2eDir, "falhas");
+  mkdirSync(falhas, { recursive: true });
+  const result: TriageResult = {
+    classe: "MASSA",
+    us: opts.us,
+    ca: opts.ca,
+    resumo: opts.resumo,
+    corrigiuTeste: false,
+    pendentePath: "",
+    discordEnviado: false,
+    agentId: "regra",
+    runId: `regra:${opts.regra}`,
+  };
+  writeFileSync(join(falhas, "TRIAGEM.json"), JSON.stringify(result, null, 2) + "\n", "utf8");
+  return result;
+}
+
 export async function runTriageAgent(opts: {
   projectPath: string;
   e2eDir: string;
@@ -77,6 +104,18 @@ export async function runTriageAgent(opts: {
   playwright: PlaywrightOutcome;
   onLog: (line: string) => void;
 }): Promise<TriageResult> {
+  const first = opts.playwright.failures[0];
+  const rule = preTriage(first);
+  if (rule) {
+    opts.onLog(`pré-triagem (sem LLM): ${rule.classe} — regra ${rule.regra}`);
+    return writeRuleTriage(opts.e2eDir, {
+      classe: rule.classe,
+      us: first?.title.match(/US_[A-Z0-9_]+/)?.[0],
+      ca: first?.title.match(/CA\d+/)?.[0],
+      resumo: rule.motivo,
+      regra: rule.regra,
+    });
+  }
   const mcpServers = loadMcpServers();
   const evidence = stagePlaywrightEvidence(opts.e2eDir, opts.playwright);
   opts.onLog(`evidência Playwright → ${evidence.logRel} / ${evidence.jsonRel}`);
@@ -100,6 +139,9 @@ export async function runTriageAgent(opts: {
       cwd: opts.projectPath,
       onLog: opts.onLog,
       enableDiscordTool: webhookNotifyConfigured(mcpServers),
+      role: "triagem",
+      unit: `triagem:${first?.grepHint ?? first?.title.slice(0, 40) ?? "falha"}`,
+      maxRounds: 24,
     });
 
     const file = readTriagemJson(opts.e2eDir);

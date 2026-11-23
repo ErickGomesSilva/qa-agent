@@ -1,5 +1,6 @@
 import type { LlmAgentOpts, LlmAgentResult, LlmModel } from "./types.ts";
-import { notifyTool, fileTools, runTool } from "./tools.ts";
+import { agentTools, dispatchTool, maxRounds, toolDetail } from "./dispatch.ts";
+import { assertBudget, recordUsage } from "./usage.ts";
 
 export function openaiExtraHeaders(baseUrl: string): Record<string, string> {
   const headers: Record<string, string> = {};
@@ -54,15 +55,17 @@ export async function runOpenAiAgent(
   opts: LlmAgentOpts,
 ): Promise<LlmAgentResult> {
   const base = normalizeOpenAiBase(baseUrl);
-  const tools = [...fileTools, ...(opts.enableDiscordTool ? [notifyTool()] : [])];
+  const tools = agentTools(opts);
   const messages: ChatMessage[] = [
     { role: "system", content: opts.system },
     { role: "user", content: opts.prompt },
   ];
 
   let lastText = "";
-  const maxRounds = 48;
-  for (let i = 0; i < maxRounds; i++) {
+  const rounds = maxRounds(opts);
+  const temperature = Number((process.env.LLM_TEMPERATURE ?? "").trim());
+  for (let i = 0; i < rounds; i++) {
+    assertBudget();
     opts.onLog(`LLM openai round=${i + 1} model=${model}`);
     const res = await fetch(`${base}/chat/completions`, {
       method: "POST",
@@ -75,7 +78,8 @@ export async function runOpenAiAgent(
         model,
         messages,
         tools,
-        temperature: 0.2,
+        // Modelos de raciocínio recusam temperature; só envia se LLM_TEMPERATURE estiver no .env.
+        ...(Number.isFinite(temperature) && process.env.LLM_TEMPERATURE?.trim() ? { temperature } : {}),
       }),
     });
     if (!res.ok) {
@@ -88,7 +92,23 @@ export async function runOpenAiAgent(
         finish_reason?: string;
         message?: ChatMessage;
       }>;
+      usage?: {
+        prompt_tokens?: number;
+        completion_tokens?: number;
+        prompt_tokens_details?: { cached_tokens?: number };
+      };
     };
+    const cached = json.usage?.prompt_tokens_details?.cached_tokens ?? 0;
+    recordUsage({
+      role: opts.role ?? "geral",
+      unit: opts.unit,
+      model,
+      provider: "openai",
+      input: Math.max(0, (json.usage?.prompt_tokens ?? 0) - cached),
+      output: json.usage?.completion_tokens ?? 0,
+      cacheRead: cached,
+      cacheWrite: 0,
+    });
     const msg = json.choices?.[0]?.message;
     if (!msg) throw new Error("Resposta sem message");
     messages.push(msg);
@@ -108,15 +128,13 @@ export async function runOpenAiAgent(
       } catch {
         args = {};
       }
-      const path = String(args.path ?? "");
-      const detail = path || JSON.stringify(args).slice(0, 100);
-      opts.onLog(`tool ${call.function.name} ${detail}`);
-      const result = await runTool(opts.cwd, call.function.name, args);
+      opts.onLog(`tool ${call.function.name} ${toolDetail(args)}`);
+      const result = await dispatchTool(opts, call.function.name, args);
       opts.onLog(`tool ${call.function.name} → ${result.slice(0, 160).replace(/\s+/g, " ")}`);
       messages.push({
         role: "tool",
         tool_call_id: call.id,
-        content: result.slice(0, 60_000),
+        content: result,
       });
     }
   }

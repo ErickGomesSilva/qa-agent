@@ -46,7 +46,7 @@ ${(failure?.error ?? "sem mensagem").slice(0, 8000)}
 ## O que fazer (nesta ordem)
 
 1. Ler o CA (Dado/Quando/Então) em \`requisitos/\`. Não chute o “Então”.
-2. Ler \`${opts.evidenceLogRel}\` / \`${opts.evidenceJsonRel}\` se precisar de detalhe. Reproduzir **somente** este cenário se for TESTE. Não relançar a suíte inteira.
+2. Ler \`${opts.evidenceLogRel}\` / \`${opts.evidenceJsonRel}\` só se precisar de detalhe (use read_file com offset/limit; não leia arquivos inteiros à toa). Você não roda o Playwright: o orquestrador reexecuta só este caso depois.
 3. Classificar **uma** classe: TESTE | PRODUTO | MASSA | AMBIENTE | INCONCLUSIVO.
    - **TESTE** — locator/assert/script errado (corrigível no spec).
    - **PRODUTO** — bug real na aplicação sob teste.
@@ -55,7 +55,7 @@ ${(failure?.error ?? "sem mensagem").slice(0, 8000)}
    - **INCONCLUSIVO** — evidência insuficiente.
    - Não altere copy/UI da aplicação sob teste para o locator passar.
    - Credenciais só via env (\`e2eEnv()\`). Nunca grave senha em PENDENTE.md.
-4. TESTE: corrija o locator/assert no spec em \`scripts/tests\`, reexecute **este** CA. Não avise desenvolvedor. Não use Discord.
+4. TESTE: corrija o locator/assert **deste** test() com edit_file (trecho exato, não reescreva o arquivo) e marque corrigiuTeste=true. O orquestrador reexecuta só este caso e, se ainda falhar, chama o corretor de trecho. Não avise desenvolvedor. Não use Discord.
 5. PRODUTO: grave \`scripts/falhas/PENDENTE.md\` com o template da skill. Só então notifique Discord, e **somente** se houver MCP Discord configurado.
 6. MASSA / AMBIENTE / INCONCLUSIVO: não Discord, não “bug de produto”. Em AMBIENTE, o resumo deve dizer claramente que a suíte **parou** e o que o usuário deve verificar.
 

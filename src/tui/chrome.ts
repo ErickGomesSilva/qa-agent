@@ -14,7 +14,15 @@ import {
   visibleWidth,
 } from "./theme.ts";
 
-export function wordmark(width: number, locale: Locale, armed: number, total: number, tick: number, live: boolean): string {
+export function wordmark(
+  width: number,
+  locale: Locale,
+  armed: number,
+  total: number,
+  tick: number,
+  live: boolean,
+  cost = "",
+): string {
   const mark = `${ink(letterSpace("QA AGENT"), theme.bold, theme.accentHi)} ${ink(`v${appVersion()}`, theme.muted)}`;
   const bar = gauge(armed, total, 10);
   const ratio = ink(`${armed}/${total}`, theme.muted);
@@ -25,7 +33,8 @@ export function wordmark(width: number, locale: Locale, armed: number, total: nu
     locale === "pt-BR"
       ? `${ink(" PT-BR ", theme.invert, theme.accentHi)}${ink(" EN-US ", theme.muted)}`
       : `${ink(" PT-BR ", theme.muted)}${ink(" EN-US ", theme.invert, theme.accentHi)}`;
-  const right = `${bar} ${ratio}${liveBit}  ${lang}`;
+  const costBit = cost ? `  ${ink(cost, theme.accent)}` : "";
+  const right = `${bar} ${ratio}${liveBit}${costBit}  ${lang}`;
   const gap = Math.max(1, width - visibleWidth(mark) - visibleWidth(right) - 1);
   return fill(`${mark}${" ".repeat(gap)}${right}`, width);
 }

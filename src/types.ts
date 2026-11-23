@@ -49,6 +49,7 @@ export type RunStatus =
   | "paused_ambiente"
   | "paused_inconclusivo"
   | "paused_user"
+  | "aguardando_aprovacao"
   | "complete_with_findings"
   | "error"
   | "cancelled";

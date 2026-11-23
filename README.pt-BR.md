@@ -157,7 +157,7 @@ A missão **completa** faz, nesta ordem:
 1. Sincroniza `requisitos/` (e grava `SYNC-DIFF.json`: CAs novos / alterados / órfãos).
 2. **Mapa por perfil** (Playwright, sem LLM) → `MAPA-PERFIL.json`. Um crawl por conta da F5; registra menu, controles visíveis/ausentes e HTTP **401/403** same-origin (não só 5xx).
 3. **Join** requisitos ∩ mapa ∩ labels F5 → `ROTEIRO.json` (`us`, `ca`, `perfil`, `onde`, `fazer`, `esperado`, `specHint`).
-4. **Gera** specs a partir de roteiro + mapa + requisitos. Pulado se já existirem specs, salvo **Refazer** na F7.
+4. **Gera** specs a partir de roteiro + mapa + requisitos, um sub-agente por US. Só gera as US sem spec ou com geração interrompida, salvo **Refazer** na F7.
 5. Auditoria, massa, Playwright, triagem.
 6. Relatórios: `COBERTURA-RESUMO-<slug>.md` + **`PROBLEMAS.md`** (bloqueios, falhas, bugs de produto, HTTP 4xx do mapa, CAs sem spec, stubs).
 7. Em **erro fatal** (agente caiu, limite de loops…): `FALHA-FATAL.md` com onde parou e próximos passos.
@@ -172,6 +172,28 @@ A missão **completa** faz, nesta ordem:
 | 2 | Mapa+roteiro | Passos 1–3 | `ROTEIRO.json` |
 | 3 | Scripts | Passos 1–4; **Refazer** reescreve specs sem novo crawl | Specs gravados (sem Playwright) |
 | 4 | Testes | Playwright + triagem nos specs existentes | Relatórios. Falha se `scripts/tests` estiver vazio |
+
+### Checkpoints, sub-agentes e retomada
+
+Cada rodada grava `scripts/falhas/ESTADO.json`: as **fases** (checkpoints) e as **unidades de trabalho** (um sub-agente por US, uma correção por caso). A F8 mostra isso ao vivo: ✓ concluída, ⠙ rodando, ⏸ pausada, ✖ falhou, – pulada, com tempo e custo de cada fase.
+
+- **Geração por US.** Com `ROTEIRO.json`, cada US vira um sub-agente `gerador-us` com contexto limpo (só as linhas do roteiro e os CAs daquela US). Rodam `QA_SUBAGENTES_PARALELOS` por vez (padrão 2). Cada um grava `scripts/tests/US_X.spec.ts` e `scripts/falhas/cobertura-parts/US_X.json`; o orquestrador junta as partes em `cobertura.json`.
+- **Retomar sem pagar de novo.** Unidade concluída com a mesma entrada (hash) não roda outra vez. Se a geração cair no meio, o próximo Enter gera **só** as US que faltaram, sem precisar de **Refazer**.
+- **Corretor de trecho.** Quando a triagem diz TESTE, o orquestrador reexecuta **só aquele caso**. Se ainda falhar, um sub-agente `corretor-trecho` recebe apenas o `test()` que falhou, o erro, o CA e o retrato da tela (`error-context.md`) e corrige com edição pontual. Depois de `TESTE_RESUME_LIMIT` tentativas, o caso vai para a quarentena.
+- **Delegar.** Os agentes de geração (sem roteiro), de RN e de aprofundamento têm a ferramenta `delegar`: passam uma parte grande do trabalho a um especialista (`gerador-us`, `corretor-trecho`, `leitor`) e recebem só um resumo. Só um nível de delegação, no máximo `QA_MAX_DELEGACOES` por sessão.
+- **Orçamento.** `QA_BUDGET_USD` pausa a rodada no próximo checkpoint quando o custo estimado chega no limite. Aumente o valor e dê Enter para retomar.
+- **Aprovação.** `QA_APROVAR=roteiro,specs` pausa antes de gerar specs e/ou antes do Playwright para você revisar. O próximo Enter (com o mesmo conteúdo) conta como aprovado.
+
+### Custo
+
+Cada chamada ao LLM é contada por fase e por sub-agente. Ao fim da rodada a ferramenta grava `scripts/falhas/CUSTO.md` / `CUSTO.json`, e o total aparece no cabeçalho e na F10. O valor é **estimado** pela tabela de preços interna (ou `LLM_PRICE_INPUT` / `LLM_PRICE_OUTPUT`); o provedor Cursor não informa tokens.
+
+O que reduz o custo:
+
+- **Cache de prompt** no Claude: a skill e as ferramentas são cobradas a cerca de 10% nas voltas seguintes; o histórico também é cacheado.
+- **Leitura parcial**: `read_file` devolve até 300 linhas por vez; `read_json` lê só o pedaço de `ROTEIRO.json` / `MAPA-PERFIL.json` que interessa; `edit_file` corrige um trecho em vez de reescrever o arquivo.
+- **Pré-triagem sem LLM**: falha de rede, DNS, certificado, Chromium ausente ou credencial E2E vazia é classificada por regra (AMBIENTE / MASSA).
+- **Modelo por papel**: `LLM_MODEL_GERACAO` para gerar e `LLM_MODEL_BARATO` para triagem, correção e massa.
 
 ### Reuso de mapa e roteiro
 
@@ -347,10 +369,13 @@ Escuta em `127.0.0.1:8787`. `POST /v1/runs` aceita `{ requisitosPath, baseUrl, a
 | Etapa Testes diz que não há specs | F7: etapa Scripts, depois F8 Enter |
 | `qaagent --clean` falha com "Sem TTY" | Adicione `--yes` |
 | A suíte para com AMBIENTE | Leia `AVISO-AMBIENTE.md`; é problema de infra / ferramenta, não bug do app |
+| Claude devolve `messages HTTP 400` sobre `temperature` | Atualize: a ferramenta não envia mais `temperature` para o Claude. Em outros provedores, só com `LLM_TEMPERATURE` |
+| Rodada parou com "orçamento atingido" | Aumente `QA_BUDGET_USD` (ou deixe vazio) e dê Enter na F8: retoma do checkpoint |
+| Rodada parou "aguardando aprovação" | `QA_APROVAR` está ligado: revise o arquivo indicado e dê Enter na F8 |
 
 ## Cobrança
 
-`CURSOR_API_KEY` / `LLM_API_KEY` cobra **seu** plano. Geração de specs e triagem consomem runs de agente. O Playwright em si não.
+`CURSOR_API_KEY` / `LLM_API_KEY` cobra **seu** plano. Geração de specs e triagem consomem runs de agente. O Playwright em si não. Veja quanto cada rodada gastou em `scripts/falhas/CUSTO.md` e limite com `QA_BUDGET_USD` (ver [Custo](#custo)).
 
 ## Contribuir
 

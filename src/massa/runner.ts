@@ -65,6 +65,7 @@ async function runMassaUnblockAgent(opts: {
     }),
     cwd: workspaceDir(),
     onLog: opts.onLog,
+    role: "massa",
   });
 }
 
