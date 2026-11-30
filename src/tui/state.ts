@@ -81,6 +81,25 @@ export function stationIndexOf(tab: number): number {
   return STATIONS.findIndex((st) => (st.tabs as readonly number[]).includes(tab));
 }
 
+/** Campos da tela Missão (F8), percorridos com Tab quando a rodada está parada. */
+export const MISSION_FIELDS = ["iniciar", "orcamento", "roteiro", "specs"] as const;
+export type MissionField = (typeof MISSION_FIELDS)[number];
+/** Gates de aprovação que a Missão liga e desliga (QA_APROVAR). */
+export const MISSION_GATES = ["roteiro", "specs"] as const;
+
+/** Lê o orçamento digitado: "" = sem teto; número > 0 (vírgula ou ponto); senão undefined (inválido). */
+export function parseBudget(raw: string): string | undefined {
+  const v = raw.trim().replace(",", ".");
+  if (!v) return "";
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? String(n) : undefined;
+}
+
+/** Liga ou desliga um gate preservando os outros nomes que já estejam em QA_APROVAR. */
+export function toggleGate(current: string[], gate: string): string[] {
+  return current.includes(gate) ? current.filter((g) => g !== gate) : [...current, gate];
+}
+
 export const PROVIDERS: WebhookProvider[] = ["discord", "slack", "teams", "generic"];
 
 export const CONSULT_VIEWS = ["relatorios", "matriz", "quarentena", "jornadas", "problemas"] as const;
@@ -119,6 +138,8 @@ export type State = {
     headed: boolean;
     runAll: boolean;
     grep: string;
+    /** Rascunho do orçamento (QA_BUDGET_USD) na tela Missão; vazio = sem teto. */
+    budget: string;
   };
   models: LlmModel[];
   modelIndex: number;
@@ -240,6 +261,7 @@ export function seedState(): State {
       headed: opt.headed,
       runAll: opt.runAll,
       grep: opt.grep,
+      budget: process.env.QA_BUDGET_USD ?? "",
     },
     models: [],
     modelIndex: 0,
@@ -388,6 +410,15 @@ export function activeDraft(state: State): { get: () => string; set: (v: string)
       return { get: () => state.draft.requisitos, set: (v) => { state.draft.requisitos = v; } };
     }
     return undefined;
+  }
+  if (id === "app" && !state.running && MISSION_FIELDS[state.field] === "orcamento") {
+    return {
+      get: () => state.draft.budget,
+      set: (v) => {
+        // Só aceita o que pode formar um valor em dólar.
+        if (/^[0-9.,]*$/.test(v)) state.draft.budget = v;
+      },
+    };
   }
   if (id === "url") return { get: () => state.draft.url, set: (v) => { state.draft.url = v; } };
   if (id === "webhook") {

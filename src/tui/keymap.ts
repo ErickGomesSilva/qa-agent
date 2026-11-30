@@ -22,6 +22,8 @@ import { loadImpedimentsReport } from "../impediments.ts";
 import { loadQuarantine } from "../quarantine.ts";
 import { loadTraceMatrix } from "../trace-matrix.ts";
 import type { StepId } from "../setup.ts";
+import { upsertEnv } from "../envfile.ts";
+import { gatesEnabled } from "../mission-state.ts";
 import type { Key } from "./keys.ts";
 import {
   applyOptionsToDraft,
@@ -30,6 +32,9 @@ import {
   CONSULT_VIEWS,
   credsTabOrder,
   currentAccess,
+  MISSION_FIELDS,
+  parseBudget,
+  toggleGate,
   cycleCredsField,
   draftAsOptions,
   listRelatoriosReports,
@@ -53,6 +58,8 @@ export type KeyHandlerContext = {
   getRows?: () => number;
   /** Grava o idioma (padrão: `saveLocale`, que escreve em data/). Os testes trocam por um falso. */
   saveLocale?: (locale: Locale) => void;
+  /** Grava chaves no .env (padrão: `upsertEnv`, que também aplica em process.env). Os testes trocam por um falso. */
+  saveEnv?: (updates: Record<string, string>) => void;
 };
 
 /** Move o foco para a outra seção de uma estação fundida (F1↔F2, F4↔F5). */
@@ -125,6 +132,40 @@ export async function handleKey(state: State, key: Key, ctx: KeyHandlerContext):
   }
 
   const id = STEPS[state.tab];
+
+  if (id === "app") {
+    // Rodada parada (a rodando já saiu acima): Tab percorre Iniciar → Orçamento → aprovações.
+    const field = MISSION_FIELDS[state.field] ?? "iniciar";
+    const saveEnv = ctx.saveEnv ?? upsertEnv;
+    if (key.type === "tab") {
+      const n = MISSION_FIELDS.length;
+      state.field = (state.field + (key.shift ? -1 : 1) + n) % n;
+      ctx.paint(state);
+      return;
+    }
+    if (field === "orcamento" && key.type === "enter") {
+      const value = parseBudget(state.draft.budget);
+      if (value === undefined) {
+        state.flash = t("missao.budgetInvalid");
+        state.flashErr = true;
+      } else {
+        saveEnv({ QA_BUDGET_USD: value });
+        state.draft.budget = value;
+        state.flash = value ? t("missao.budgetSaved", { value }) : t("missao.budgetCleared");
+        state.flashErr = false;
+      }
+      ctx.paint(state);
+      return;
+    }
+    if ((field === "roteiro" || field === "specs") && (key.type === "enter" || (key.type === "char" && key.ch === " "))) {
+      const next = toggleGate(gatesEnabled(), field);
+      saveEnv({ QA_APROVAR: next.join(",") });
+      state.flash = t(next.includes(field) ? "missao.gateOn" : "missao.gateOff", { gate: field });
+      state.flashErr = false;
+      ctx.paint(state);
+      return;
+    }
+  }
 
   if (id === "agente") {
     const snap = getAgentTelemetry();

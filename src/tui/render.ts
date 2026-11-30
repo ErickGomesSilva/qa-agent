@@ -1,6 +1,7 @@
 import type { LlmProvider } from "../llm/types.ts";
 import { costChip, missionPanelLines } from "./mission-panel.ts";
-import { usageSnapshot, formatTotals } from "../llm/usage.ts";
+import { budgetUsd, formatUsd, usageSnapshot, formatTotals } from "../llm/usage.ts";
+import { gatesEnabled } from "../mission-state.ts";
 import { LLM_PRESETS } from "../llm/presets.ts";
 import { loadContinuar } from "../pause-guide.ts";
 import { buildResumeGuide, detectResumeArtifacts } from "../resume-guide.ts";
@@ -45,11 +46,14 @@ import {
   tagline,
   wordmark,
 } from "./chrome.ts";
-import { fill, frame, ink, spinnerFrame, theme } from "./theme.ts";
+import { fill, frame, ink, spinnerFrame, theme, truncateVisible } from "./theme.ts";
 import {
   currentAccess,
   effectiveOptionsLine,
   listRelatoriosReports,
+  MISSION_FIELDS,
+  MISSION_GATES,
+  type MissionField,
   PROVIDERS,
   SCREEN_TABS,
   SCREENS,
@@ -148,11 +152,47 @@ export function renderLogPanel(state: State, width: number, height: number): str
   return frame(body, width, height, t("app.log"), "double");
 }
 
+/** Orçamento e aprovações da Missão. Editáveis só com a rodada parada; gravam no .env. */
+export function missionControlLines(state: State, width: number): string[] {
+  const editable = !state.running;
+  const focused = (f: MissionField) => editable && MISSION_FIELDS[state.field] === f;
+  const mark = (f: MissionField) => (focused(f) ? ink("▸", theme.accentHi) : ink("·", theme.muted));
+  const label = (f: MissionField, text: string) =>
+    ink(text.padEnd(16), focused(f) ? theme.accentHi : theme.fg);
+  const lines: string[] = [ink(t(editable ? "missao.controls" : "missao.controlsRunning"), theme.muted)];
+
+  if (editable) {
+    lines.push(`${mark("iniciar")} ${ink(t("missao.start"), focused("iniciar") ? theme.accentHi : theme.fg)}`);
+  }
+
+  const saved = budgetUsd();
+  const budgetValue = focused("orcamento")
+    ? ink(` [ ${state.draft.budget}▍ ]`, theme.accentHi)
+    : saved !== undefined
+      ? ink(` ${formatUsd(saved)}`, theme.fg)
+      : ink(` ${t("missao.budgetNone")}`, theme.muted);
+  const budgetHint = focused("orcamento") ? `  ${ink(t("missao.budgetHint"), theme.muted)}` : "";
+  lines.push(truncateVisible(`${mark("orcamento")} ${label("orcamento", t("missao.budget"))} ${budgetValue}${budgetHint}`, width));
+
+  const gates = gatesEnabled();
+  for (const gate of MISSION_GATES) {
+    const on = gates.includes(gate);
+    const text = gate === "roteiro" ? t("missao.gateRoteiro") : t("missao.gateSpecs");
+    const value = on
+      ? chip(gate === "roteiro" ? t("missao.gateRoteiroOn") : t("missao.gateSpecsOn"), true)
+      : chip(t("missao.no"), false);
+    lines.push(truncateVisible(`${mark(gate)} ${label(gate, text)} ${value}`, width));
+  }
+  return lines;
+}
+
 export function boardLines(state: State, width: number): string[] {
   const lines: string[] = [];
   for (const w of wrapVisible(t("app.intro"), Math.max(12, width))) {
     lines.push(ink(w, theme.muted));
   }
+  lines.push("");
+  lines.push(...missionControlLines(state, width));
   lines.push("");
   const configSteps = getSteps().filter((x) => x.id !== "app" && x.id !== "resumos" && x.id !== "agente");
   const configOk = missingConfig().length === 0;
@@ -449,7 +489,9 @@ export function renderAppTab(state: State, width: number, rows: number): string[
     return joinColumns(left, right, leftW, rightW);
   }
   const board = boardLines(state, Math.max(12, width - 4));
-  const boardH = Math.min(board.length + 2, Math.max(8, Math.floor(rows * 0.48)));
+  // Parada, a telemetria está quieta: o quadro (com orçamento e aprovações) ganha mais altura.
+  const share = state.running ? 0.48 : 0.7;
+  const boardH = Math.min(board.length + 2, Math.max(8, Math.floor(rows * share)));
   const logH = Math.max(6, rows - boardH);
   return [...frame(board, width, boardH, t("app.board"), "heavy"), ...renderLogPanel(state, width, logH)];
 }

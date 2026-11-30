@@ -1,17 +1,28 @@
 import { strict as assert } from "node:assert";
-import { describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 import { getLocale, t } from "../i18n.ts";
 import type { Key } from "./keys.ts";
 import { handleKey, type KeyHandlerContext } from "./keymap.ts";
 import { renderParts } from "./render.ts";
-import { chaveFieldCount, credsTabOrder, opcoesFieldCount, screenOf, SCREENS, STEPS, type State } from "./state.ts";
+import {
+  chaveFieldCount,
+  credsTabOrder,
+  MISSION_FIELDS,
+  opcoesFieldCount,
+  parseBudget,
+  screenOf,
+  SCREENS,
+  STEPS,
+  toggleGate,
+  type State,
+} from "./state.ts";
 import { makeTestState } from "./test-state.ts";
 import { stripAnsi, visibleWidth } from "./theme.ts";
 
-type Calls = { exit: number; paint: number; saveTab: number; onEnterTab: number; locales: string[] };
+type Calls = { exit: number; paint: number; saveTab: number; onEnterTab: number; locales: string[]; env: Record<string, string>[] };
 
 function fakeCtx(): { ctx: KeyHandlerContext; calls: Calls } {
-  const calls: Calls = { exit: 0, paint: 0, saveTab: 0, onEnterTab: 0, locales: [] };
+  const calls: Calls = { exit: 0, paint: 0, saveTab: 0, onEnterTab: 0, locales: [], env: [] };
   const ctx: KeyHandlerContext = {
     exit: () => {
       calls.exit++;
@@ -28,6 +39,11 @@ function fakeCtx(): { ctx: KeyHandlerContext; calls: Calls } {
     getRows: () => 30,
     saveLocale: (l) => {
       calls.locales.push(l);
+    },
+    // Como o upsertEnv, aplica em process.env — mas não escreve o .env.
+    saveEnv: (updates) => {
+      calls.env.push(updates);
+      Object.assign(process.env, updates);
     },
   };
   return { ctx, calls };
@@ -328,5 +344,124 @@ describe("idioma: sai da F7 e vai para a F12", () => {
       assert.equal(state.tab, tab);
       assert.deepEqual(calls.locales, [getLocale() === "pt-BR" ? "en-US" : "pt-BR"]);
     }
+  });
+});
+
+describe("Missão: orçamento e aprovações", () => {
+  const saved = { budget: process.env.QA_BUDGET_USD, aprovar: process.env.QA_APROVAR };
+  beforeEach(() => {
+    process.env.QA_BUDGET_USD = "";
+    process.env.QA_APROVAR = "";
+  });
+  afterEach(() => {
+    process.env.QA_BUDGET_USD = saved.budget ?? "";
+    process.env.QA_APROVAR = saved.aprovar ?? "";
+  });
+  const field = (f: (typeof MISSION_FIELDS)[number]) => MISSION_FIELDS.indexOf(f);
+  const missao = (over: Partial<State> = {}) => makeTestState({ tab: tabOf("app"), ...over });
+
+  it("parseBudget: vazio = sem teto, vírgula vira ponto, zero/negativo/texto são inválidos", () => {
+    assert.equal(parseBudget(""), "");
+    assert.equal(parseBudget("  "), "");
+    assert.equal(parseBudget("5"), "5");
+    assert.equal(parseBudget("2,50"), "2.5");
+    assert.equal(parseBudget("0"), undefined);
+    assert.equal(parseBudget("-1"), undefined);
+    assert.equal(parseBudget("abc"), undefined);
+  });
+
+  it("toggleGate liga e desliga sem perder outros gates", () => {
+    assert.deepEqual(toggleGate([], "roteiro"), ["roteiro"]);
+    assert.deepEqual(toggleGate(["outro", "roteiro"], "roteiro"), ["outro"]);
+    assert.deepEqual(toggleGate(["outro"], "specs"), ["outro", "specs"]);
+  });
+
+  it("Tab percorre Iniciar → Orçamento → roteiro → specs e volta", async () => {
+    const state = missao();
+    const { ctx } = fakeCtx();
+    const seen: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      await press(state, ctx, { type: "tab", shift: false });
+      seen.push(state.field);
+    }
+    assert.deepEqual(seen, [1, 2, 3, 0]);
+    await press(state, ctx, { type: "tab", shift: true });
+    assert.equal(state.field, 3);
+  });
+
+  it("Enter em Iniciar continua iniciando a rodada", async () => {
+    const state = missao();
+    const { ctx, calls } = fakeCtx();
+    await press(state, ctx, { type: "enter" });
+    assert.equal(calls.saveTab, 1);
+  });
+
+  it("no Orçamento: só aceita dígito, vírgula e ponto; Enter grava QA_BUDGET_USD e não inicia", async () => {
+    const state = missao({ field: field("orcamento") });
+    const { ctx, calls } = fakeCtx();
+    for (const ch of ["2", "x", ",", "5"]) await press(state, ctx, { type: "char", ch });
+    assert.equal(state.draft.budget, "2,5");
+    await press(state, ctx, { type: "enter" });
+    assert.deepEqual(calls.env, [{ QA_BUDGET_USD: "2.5" }]);
+    assert.equal(calls.saveTab, 0);
+    assert.equal(state.flash, t("missao.budgetSaved", { value: "2.5" }));
+  });
+
+  it("orçamento inválido não grava; vazio grava sem teto", async () => {
+    const state = missao({ field: field("orcamento") });
+    state.draft.budget = "0";
+    const { ctx, calls } = fakeCtx();
+    await press(state, ctx, { type: "enter" });
+    assert.deepEqual(calls.env, []);
+    assert.equal(state.flashErr, true);
+    state.draft.budget = "";
+    await press(state, ctx, { type: "enter" });
+    assert.deepEqual(calls.env, [{ QA_BUDGET_USD: "" }]);
+    assert.equal(state.flash, t("missao.budgetCleared"));
+  });
+
+  it("Espaço ou Enter nos gates liga e desliga em QA_APROVAR, preservando outros nomes", async () => {
+    process.env.QA_APROVAR = "outro";
+    const state = missao({ field: field("roteiro") });
+    const { ctx, calls } = fakeCtx();
+    await press(state, ctx, { type: "char", ch: " " });
+    assert.equal(process.env.QA_APROVAR, "outro,roteiro");
+    state.field = field("specs");
+    await press(state, ctx, { type: "enter" });
+    assert.equal(process.env.QA_APROVAR, "outro,roteiro,specs");
+    state.field = field("roteiro");
+    await press(state, ctx, { type: "enter" });
+    assert.equal(process.env.QA_APROVAR, "outro,specs");
+    assert.equal(calls.saveTab, 0);
+  });
+
+  it("com a rodada em andamento a Missão fica só leitura", async () => {
+    const state = missao({ running: true, field: 0 });
+    const { ctx, calls } = fakeCtx();
+    await press(state, ctx, { type: "tab", shift: false }, { type: "char", ch: "9" }, { type: "char", ch: " " });
+    assert.equal(state.field, 0);
+    assert.equal(state.draft.budget, "");
+    assert.deepEqual(calls.env, []);
+  });
+
+  it("o quadro mostra os controles; rodando, sem o Iniciar e com aviso de só leitura", () => {
+    const parado = body(missao());
+    assert.ok(parado.includes(t("missao.controls")));
+    assert.ok(parado.includes(t("missao.start")));
+    assert.ok(parado.includes(t("missao.budget")));
+    assert.ok(parado.includes(t("missao.gateRoteiro")) && parado.includes(t("missao.gateSpecs")));
+
+    const rodando = body(missao({ running: true }));
+    assert.ok(rodando.includes(t("missao.controlsRunning")));
+    assert.ok(!rodando.includes(t("missao.start")));
+    assert.ok(rodando.includes(t("missao.budget")));
+  });
+
+  it("orçamento gravado aparece em US$ e os gates ligados aparecem com a pausa", () => {
+    process.env.QA_BUDGET_USD = "5";
+    process.env.QA_APROVAR = "specs";
+    const b = body(missao());
+    assert.ok(b.includes("US$ 5"), b);
+    assert.ok(b.includes(t("missao.gateSpecsOn")));
   });
 });

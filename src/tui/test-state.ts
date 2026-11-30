@@ -38,6 +38,7 @@ export function makeTestState(over: Partial<State> = {}): State {
       headed: false,
       runAll: true,
       grep: "",
+      budget: "",
     },
     models: [],
     modelIndex: 0,
