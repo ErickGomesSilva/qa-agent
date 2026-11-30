@@ -41,6 +41,27 @@ export const STEPS: StepId[] = [
   "agente",
 ];
 
+/** Telas da TUI. F1–F7 = Configurar, F8 = Missão, F9 = Resultados, F10 = Feed do agente. */
+export const SCREENS = ["configurar", "missao", "resultados", "feed"] as const;
+export type Screen = (typeof SCREENS)[number];
+
+/** Primeira e última aba (índice 0-based em STEPS) de cada tela. */
+export const SCREEN_TABS: Record<Screen, { first: number; last: number }> = {
+  configurar: { first: 0, last: 6 },
+  missao: { first: 7, last: 7 },
+  resultados: { first: 8, last: 8 },
+  feed: { first: 9, last: 9 },
+};
+
+/** Tela a que pertence a aba (`state.tab` continua sendo a fonte da verdade). */
+export function screenOf(tab: number): Screen {
+  for (const screen of SCREENS) {
+    const r = SCREEN_TABS[screen];
+    if (tab >= r.first && tab <= r.last) return screen;
+  }
+  return "configurar";
+}
+
 export const PROVIDERS: WebhookProvider[] = ["discord", "slack", "teams", "generic"];
 
 export const CONSULT_VIEWS = ["relatorios", "matriz", "quarentena", "jornadas", "problemas"] as const;
@@ -92,6 +113,8 @@ export type State = {
   lastRun?: OrchestratorRun;
   flash: string;
   flashErr: boolean;
+  /** Esc com a rodada parada pede confirmação antes de sair. */
+  confirmExit: boolean;
   reports: ReportEntry[];
   reportIndex: number;
   consultView: ConsultView;
@@ -214,6 +237,7 @@ export function seedState(): State {
     log: [],
     flash: "",
     flashErr: false,
+    confirmExit: false,
     reports: listAllReports(),
     reportIndex: 0,
     consultView: "relatorios",

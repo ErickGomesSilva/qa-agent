@@ -55,8 +55,25 @@ export type KeyHandlerContext = {
 export async function handleKey(state: State, key: Key, ctx: KeyHandlerContext): Promise<void> {
   const rows = () => ctx.getRows?.() ?? (process.stdout.rows || 30);
 
-  if ((key.type === "ctrl" && key.ch === "c") || (key.type === "escape" && !state.running)) {
+  if (key.type === "ctrl" && key.ch === "c") {
     ctx.exit();
+    return;
+  }
+  if (state.confirmExit) {
+    // Pergunta "sair?" aberta: só Enter/S/Y confirmam; qualquer outra tecla cancela e não vaza para a aba.
+    state.confirmExit = false;
+    const yes =
+      key.type === "enter" || (key.type === "char" && ["s", "S", "y", "Y"].includes(key.ch));
+    if (yes && !state.running) {
+      ctx.exit();
+      return;
+    }
+    ctx.paint(state);
+    return;
+  }
+  if (key.type === "escape" && !state.running) {
+    state.confirmExit = true;
+    ctx.paint(state);
     return;
   }
   if (state.running && (key.type === "escape" || (key.type === "char" && (key.ch === "p" || key.ch === "P")))) {

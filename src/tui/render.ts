@@ -39,7 +39,8 @@ import {
   stepHeading,
   styleAgentEvent,
   styleLogLine,
-  tabRail,
+  configRail,
+  screenRail,
   tagline,
   wordmark,
 } from "./chrome.ts";
@@ -49,6 +50,9 @@ import {
   effectiveOptionsLine,
   listRelatoriosReports,
   PROVIDERS,
+  SCREEN_TABS,
+  SCREENS,
+  screenOf,
   skippedOptionLabels,
   type State,
 } from "./state.ts";
@@ -820,7 +824,16 @@ export function tabBody(state: State, id: StepId, width: number, bodyRows: numbe
   return lines;
 }
 
+export type RenderParts = { head: string[]; body: string[]; foot: string[]; rows: number };
+
 export function render(state: State, dims?: { cols?: number; rows?: number }): string {
+  const { head, body, foot, rows } = renderParts(state, dims);
+  const out = [...head, ...body, ...foot];
+  return `${theme.bg}${out.slice(0, rows).join("\n")}${theme.reset}`;
+}
+
+/** Monta cabeçalho, corpo e rodapé separados (o corpo já vem preenchido até a altura útil). */
+export function renderParts(state: State, dims?: { cols?: number; rows?: number }): RenderParts {
   const cols = dims?.cols ?? process.stdout.columns ?? 100;
   const rows = dims?.rows ?? process.stdout.rows ?? 30;
   const width = Math.max(48, cols);
@@ -837,18 +850,40 @@ export function render(state: State, dims?: { cols?: number; rows?: number }): s
   const armed = required.filter((s) => s.done).length;
   const live = state.running || state.spin || state.modelsLoading;
 
-  const head: string[] = [
-    wordmark(width, getLocale(), armed, required.length, state.tick, live, costChip()),
-    tagline(width),
-    tabRail(steps, state.tab, width),
-    fill(ink("━".repeat(width), theme.border), width),
-    stepHeading(
-      current,
-      current.id === "app" || current.id === "resumos" || current.id === "agente",
-      width,
-    ),
-    fill("", width),
-  ];
+  const screen = screenOf(state.tab);
+  const configSteps = steps.slice(SCREEN_TABS.configurar.first, SCREEN_TABS.configurar.last + 1);
+  const railItems = SCREENS.map((sc) => {
+    const r = SCREEN_TABS[sc];
+    return {
+      title: t(`screen.${sc}`),
+      keys: r.first === r.last ? `F${r.first + 1}` : `F${r.first + 1}–F${r.last + 1}`,
+      done: sc === "configurar" ? armed === required.length : undefined,
+    };
+  });
+  const heading = stepHeading(
+    current,
+    current.id === "app" || current.id === "resumos" || current.id === "agente",
+    width,
+  );
+  // O cabeçalho tem sempre 6 linhas, para o corpo das abas manter a mesma altura.
+  const head: string[] =
+    screen === "configurar"
+      ? [
+          wordmark(width, getLocale(), armed, required.length, state.tick, live, costChip()),
+          tagline(width),
+          screenRail(railItems, SCREENS.indexOf(screen), width),
+          configRail(configSteps, state.tab - SCREEN_TABS.configurar.first, width),
+          fill(ink("━".repeat(width), theme.border), width),
+          heading,
+        ]
+      : [
+          wordmark(width, getLocale(), armed, required.length, state.tick, live, costChip()),
+          tagline(width),
+          screenRail(railItems, SCREENS.indexOf(screen), width),
+          fill(ink("━".repeat(width), theme.border), width),
+          heading,
+          fill("", width),
+        ];
 
   const footerH = 2;
   const bodyRows = Math.max(8, rows - head.length - footerH);
@@ -863,8 +898,9 @@ export function render(state: State, dims?: { cols?: number; rows?: number }): s
   const padded = [...body];
   while (padded.length < bodyRows) padded.push("");
 
-  const help =
-    current.id === "app"
+  const help = state.confirmExit
+    ? t("exit.confirm")
+    : current.id === "app"
       ? t("help.app")
       : current.id === "resumos"
         ? state.reportView
@@ -873,11 +909,10 @@ export function render(state: State, dims?: { cols?: number; rows?: number }): s
         : current.id === "agente"
           ? t("help.agente")
           : t("help.config");
-  const out = [
-    ...head,
-    ...padded.slice(0, bodyRows).map((l) => fill(l, width)),
-    ...footer(help, state.flash, state.flashErr, width),
-  ];
-
-  return `${theme.bg}${out.slice(0, rows).join("\n")}${theme.reset}`;
+  return {
+    head,
+    body: padded.slice(0, bodyRows).map((l) => fill(l, width)),
+    foot: state.confirmExit ? footer(help, "", false, width) : footer(help, state.flash, state.flashErr, width),
+    rows,
+  };
 }
