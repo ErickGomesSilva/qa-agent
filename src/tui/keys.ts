@@ -30,6 +30,148 @@ const F_CSI: Record<string, number> = {
   "24": 12,
 };
 
+export type ParseKeysResult = {
+  keys: Key[];
+  rest: string;
+};
+
+/**
+ * Parser puro de sequências ANSI/teclado.
+ * Devolve as teclas completas reconhecidas e o resto pendente (ex.: "\x1b" ou "\x1b[").
+ */
+export function parseKeys(input: string | Buffer): ParseKeysResult {
+  let buf = typeof input === "string" ? input : input.toString("utf8");
+  const keys: Key[] = [];
+
+  while (buf.length) {
+    const c0 = buf[0];
+    if (c0 !== "\x1b") {
+      const ch = buf[0] ?? "";
+      buf = buf.slice(1);
+      if (ch === "\r" || ch === "\n") keys.push({ type: "enter" });
+      else if (ch === "\t") keys.push({ type: "tab", shift: false });
+      else if (ch === "\x7f" || ch === "\b") keys.push({ type: "backspace" });
+      else if (ch === "\x03") keys.push({ type: "ctrl", ch: "c" });
+      else if (ch === "\x13") keys.push({ type: "ctrl", ch: "s" });
+      else if (ch < " ") continue;
+      else keys.push({ type: "char", ch });
+      continue;
+    }
+
+    if (buf.length === 1) {
+      return { keys, rest: buf };
+    }
+
+    // SS3: ESC O P/Q/R/S = F1-F4  | ESC O A/B/C/D arrows
+    if (buf[1] === "O" && buf.length >= 3) {
+      const t = buf[2] ?? "";
+      buf = buf.slice(3);
+      const f = { P: 1, Q: 2, R: 3, S: 4 }[t];
+      if (f) keys.push({ type: "f", n: f });
+      else if (t === "A") keys.push({ type: "up" });
+      else if (t === "B") keys.push({ type: "down" });
+      else if (t === "C") keys.push({ type: "right" });
+      else if (t === "D") keys.push({ type: "left" });
+      continue;
+    }
+
+    if (buf[1] === "[") {
+      const m = buf.match(/^\x1b\[(\d+)~/);
+      if (m) {
+        buf = buf.slice(m[0].length);
+        const code = m[1] ?? "";
+        const f = F_CSI[code];
+        if (f) keys.push({ type: "f", n: f });
+        else if (code === "5") keys.push({ type: "pageup" });
+        else if (code === "6") keys.push({ type: "pagedown" });
+        else if (code === "1" || code === "7") keys.push({ type: "home" });
+        else if (code === "4" || code === "8") keys.push({ type: "end" });
+        continue;
+      }
+      if (buf.length >= 3) {
+        const t = buf[2] ?? "";
+        buf = buf.slice(3);
+        if (t === "A") keys.push({ type: "up" });
+        else if (t === "B") keys.push({ type: "down" });
+        else if (t === "C") keys.push({ type: "right" });
+        else if (t === "D") keys.push({ type: "left" });
+        else if (t === "H") keys.push({ type: "home" });
+        else if (t === "F") keys.push({ type: "end" });
+        else if (t === "Z") keys.push({ type: "tab", shift: true });
+        continue;
+      }
+      return { keys, rest: buf };
+    }
+
+    buf = buf.slice(1);
+    keys.push({ type: "escape" });
+  }
+
+  return { keys, rest: "" };
+}
+
+export type KeyDecoderOptions = {
+  escTimeoutMs?: number;
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (handle: unknown) => void;
+};
+
+export type KeyDecoder = {
+  feed: (chunk: string | Buffer) => void;
+  dispose: () => void;
+};
+
+export function createKeyDecoder(onKey: (key: Key) => void, opts?: KeyDecoderOptions): KeyDecoder {
+  const escTimeoutMs = opts?.escTimeoutMs ?? 40;
+  const setTimer = opts?.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
+  const clearTimer = opts?.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
+
+  let buf = "";
+  let escTimer: unknown;
+  let disposed = false;
+
+  const clearPendingEsc = () => {
+    if (escTimer !== undefined) {
+      clearTimer(escTimer);
+      escTimer = undefined;
+    }
+  };
+
+  const flushEsc = () => {
+    escTimer = undefined;
+    if (!disposed && buf === "\x1b") {
+      buf = "";
+      onKey({ type: "escape" });
+    }
+  };
+
+  const feed = (chunk: string | Buffer) => {
+    if (disposed) return;
+    buf += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    if (!buf.length) return;
+
+    clearPendingEsc();
+
+    const { keys, rest } = parseKeys(buf);
+    buf = rest;
+    for (const key of keys) {
+      if (disposed) return;
+      onKey(key);
+    }
+
+    if (!disposed && buf === "\x1b") {
+      escTimer = setTimer(flushEsc, escTimeoutMs);
+    }
+  };
+
+  const dispose = () => {
+    disposed = true;
+    clearPendingEsc();
+  };
+
+  return { feed, dispose };
+}
+
 export function attachKeys(onKey: (key: Key) => void): () => void {
   const stdin = process.stdin;
   if (!stdin.isTTY) throw new Error("Precisa de um terminal interativo (TTY)");
@@ -38,98 +180,14 @@ export function attachKeys(onKey: (key: Key) => void): () => void {
   stdin.resume();
   stdin.setEncoding("utf8");
 
-  let buf = "";
-  let escTimer: ReturnType<typeof setTimeout> | undefined;
-
-  const flushEsc = () => {
-    escTimer = undefined;
-    if (buf === "\x1b") {
-      buf = "";
-      onKey({ type: "escape" });
-    }
-  };
-
-  const emit = (key: Key) => {
-    onKey(key);
-  };
-
+  const decoder = createKeyDecoder(onKey);
   const onData = (chunk: string | Buffer) => {
-    buf += typeof chunk === "string" ? chunk : chunk.toString("utf8");
-
-    while (buf.length) {
-      if (escTimer) {
-        clearTimeout(escTimer);
-        escTimer = undefined;
-      }
-
-      const c0 = buf[0];
-      if (c0 !== "\x1b") {
-        const ch = buf[0] ?? "";
-        buf = buf.slice(1);
-        if (ch === "\r" || ch === "\n") emit({ type: "enter" });
-        else if (ch === "\t") emit({ type: "tab", shift: false });
-        else if (ch === "\x7f" || ch === "\b") emit({ type: "backspace" });
-        else if (ch === "\x03") emit({ type: "ctrl", ch: "c" });
-        else if (ch === "\x13") emit({ type: "ctrl", ch: "s" });
-        else if (ch < " ") continue;
-        else emit({ type: "char", ch });
-        continue;
-      }
-
-      if (buf.length === 1) {
-        escTimer = setTimeout(flushEsc, 40);
-        return;
-      }
-
-      // SS3: ESC O P/Q/R/S = F1-F4  | ESC O A/B/C/D arrows
-      if (buf[1] === "O" && buf.length >= 3) {
-        const t = buf[2] ?? "";
-        buf = buf.slice(3);
-        const f = { P: 1, Q: 2, R: 3, S: 4 }[t];
-        if (f) emit({ type: "f", n: f });
-        else if (t === "A") emit({ type: "up" });
-        else if (t === "B") emit({ type: "down" });
-        else if (t === "C") emit({ type: "right" });
-        else if (t === "D") emit({ type: "left" });
-        continue;
-      }
-
-      if (buf[1] === "[") {
-        const m = buf.match(/^\x1b\[(\d+)~/);
-        if (m) {
-          buf = buf.slice(m[0].length);
-          const code = m[1] ?? "";
-          const f = F_CSI[code];
-          if (f) emit({ type: "f", n: f });
-          else if (code === "5") emit({ type: "pageup" });
-          else if (code === "6") emit({ type: "pagedown" });
-          else if (code === "1" || code === "7") emit({ type: "home" });
-          else if (code === "4" || code === "8") emit({ type: "end" });
-          continue;
-        }
-        if (buf.length >= 3) {
-          const t = buf[2] ?? "";
-          buf = buf.slice(3);
-          if (t === "A") emit({ type: "up" });
-          else if (t === "B") emit({ type: "down" });
-          else if (t === "C") emit({ type: "right" });
-          else if (t === "D") emit({ type: "left" });
-          else if (t === "H") emit({ type: "home" });
-          else if (t === "F") emit({ type: "end" });
-          else if (t === "Z") emit({ type: "tab", shift: true });
-          continue;
-        }
-        return;
-      }
-
-      buf = buf.slice(1);
-      emit({ type: "escape" });
-    }
+    decoder.feed(chunk);
   };
 
   stdin.on("data", onData);
   return () => {
-    if (escTimer) clearTimeout(escTimer);
+    decoder.dispose();
     stdin.off("data", onData);
     if (stdin.isTTY) stdin.setRawMode(false);
     stdin.pause();
