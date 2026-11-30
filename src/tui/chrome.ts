@@ -83,13 +83,13 @@ export function screenRail(items: ScreenRailItem[], active: number, width: numbe
   );
 }
 
-/** Subtrilho da tela Configurar: as etapas F1–F7 com o status de cada uma. */
-export function configRail(steps: StepView[], active: number, width: number): string {
+/** Subtrilho da tela Configurar: as estações (F1–F2 LLM, F3, F4–F5 Alvo, F6, F7) com o status de cada uma. */
+export function configRail(items: ScreenRailItem[], active: number, width: number): string {
   const build = (full: (i: number) => boolean) =>
-    steps
-      .map((st, i) => {
-        const label = full(i) ? ` F${st.f} ${st.title.toUpperCase()} ` : ` F${st.f} `;
-        const body = `${lampOf(st.done)}${label}`;
+    items
+      .map((it, i) => {
+        const label = full(i) ? ` ${it.keys} ${it.title.toUpperCase()} ` : ` ${it.keys} `;
+        const body = `${lampOf(it.done)}${label}`;
         return i === active ? ink(body, theme.invert, theme.accentHi) : ink(body, theme.muted);
       })
       .join("");

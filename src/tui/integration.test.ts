@@ -1,17 +1,17 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import { t } from "../i18n.ts";
+import { getLocale, t } from "../i18n.ts";
 import type { Key } from "./keys.ts";
 import { handleKey, type KeyHandlerContext } from "./keymap.ts";
 import { renderParts } from "./render.ts";
-import { screenOf, SCREENS, STEPS, type State } from "./state.ts";
+import { chaveFieldCount, credsTabOrder, opcoesFieldCount, screenOf, SCREENS, STEPS, type State } from "./state.ts";
 import { makeTestState } from "./test-state.ts";
 import { stripAnsi, visibleWidth } from "./theme.ts";
 
-type Calls = { exit: number; paint: number; saveTab: number; onEnterTab: number };
+type Calls = { exit: number; paint: number; saveTab: number; onEnterTab: number; locales: string[] };
 
 function fakeCtx(): { ctx: KeyHandlerContext; calls: Calls } {
-  const calls: Calls = { exit: 0, paint: 0, saveTab: 0, onEnterTab: 0 };
+  const calls: Calls = { exit: 0, paint: 0, saveTab: 0, onEnterTab: 0, locales: [] };
   const ctx: KeyHandlerContext = {
     exit: () => {
       calls.exit++;
@@ -26,6 +26,9 @@ function fakeCtx(): { ctx: KeyHandlerContext; calls: Calls } {
       calls.onEnterTab++;
     },
     getRows: () => 30,
+    saveLocale: (l) => {
+      calls.locales.push(l);
+    },
   };
   return { ctx, calls };
 }
@@ -85,10 +88,12 @@ describe("render: cabeçalho por telas", () => {
     for (const k of ["F1–F7", "F8", "F9", "F10"]) assert.ok(head.includes(k), k);
   });
 
-  it("só a tela Configurar tem o subtrilho com as etapas F1–F7", () => {
+  it("só a tela Configurar tem o subtrilho, com as 5 estações (F1–F2 e F4–F5 fundidas)", () => {
     const config = plain(renderParts(makeTestState({ tab: 2 }), { cols: 100, rows: 30 }).head);
     const sub = config[3]!;
-    for (let f = 1; f <= 7; f++) assert.ok(sub.includes(`F${f}`), `F${f} no subtrilho`);
+    for (const k of ["F1–F2", "F3", "F4–F5", "F6", "F7"]) assert.ok(sub.includes(k), `${k} no subtrilho`);
+    assert.ok(sub.includes(t("station.llm").toUpperCase()));
+    assert.ok(sub.includes(t("station.alvo").toUpperCase()));
     assert.ok(!sub.includes("F8"));
 
     const missao = plain(renderParts(makeTestState({ tab: 7 }), { cols: 100, rows: 30 }).head);
@@ -203,4 +208,125 @@ describe("handleKey: com a rodada em andamento, Esc e P continuam pedindo pausa"
       assert.equal(state.flash, t("app.pauseNoRun"));
     });
   }
+});
+
+const tabOf = (id: (typeof STEPS)[number]) => STEPS.indexOf(id);
+const body = (state: State, rows = 30) => plain(renderParts(state, { cols: 100, rows }).body).join("\n");
+
+describe("estação LLM (F1+F2)", () => {
+  it("mostra as duas seções no mesmo corpo", () => {
+    for (const tab of [tabOf("chave"), tabOf("modelo")]) {
+      const b = body(makeTestState({ tab }), 60);
+      assert.ok(/F1\s+\S/.test(b) && b.includes(t("chave.provider")), `seção da chave (aba ${tab + 1})`);
+      assert.ok(b.includes(t("modelo.intro")), `seção do modelo (aba ${tab + 1})`);
+    }
+  });
+
+  it("o provedor aparece uma vez só (a seção do modelo não repete)", () => {
+    const b = body(makeTestState({ tab: tabOf("modelo") }), 60);
+    // A linha de escolha do provedor (chips "1 CURSOR  2 OPENAI …") só existe na seção da chave.
+    assert.equal(b.split("1 CURSOR").length - 1, 1);
+  });
+
+  it("Tab no último campo da chave desce para o modelo; Tab no modelo volta ao 1º campo da chave", async () => {
+    const state = makeTestState({ tab: tabOf("chave") });
+    state.field = chaveFieldCount(state) - 1;
+    const { ctx, calls } = fakeCtx();
+    await press(state, ctx, { type: "tab", shift: false });
+    assert.equal(STEPS[state.tab], "modelo");
+    assert.equal(calls.onEnterTab, 1, "entrar no modelo carrega a lista como a F2");
+    await press(state, ctx, { type: "tab", shift: false });
+    assert.equal(STEPS[state.tab], "chave");
+    assert.equal(state.field, 0);
+  });
+
+  it("Shift+Tab no modelo volta ao último campo da chave; dentro da chave o Tab não sai", async () => {
+    const state = makeTestState({ tab: tabOf("modelo") });
+    state.draft.provider = "openai";
+    const { ctx } = fakeCtx();
+    await press(state, ctx, { type: "tab", shift: true });
+    assert.equal(STEPS[state.tab], "chave");
+    assert.equal(state.field, chaveFieldCount(state) - 1);
+    await press(state, ctx, { type: "tab", shift: true });
+    assert.equal(STEPS[state.tab], "chave");
+    assert.equal(state.field, chaveFieldCount(state) - 2);
+  });
+
+  it("no modelo, setas e dígitos não mexem mais no provedor", async () => {
+    const state = makeTestState({ tab: tabOf("modelo") });
+    const { ctx } = fakeCtx();
+    await press(state, ctx, { type: "right" }, { type: "char", ch: "2" });
+    assert.equal(state.draft.provider, "cursor");
+    assert.equal(state.draft.llmBaseUrl, "https://api.openai.com/v1");
+  });
+});
+
+describe("estação Alvo (F4+F5)", () => {
+  it("Tab na URL desce para o 1º campo das credenciais", async () => {
+    const state = makeTestState({ tab: tabOf("url") });
+    const { ctx } = fakeCtx();
+    await press(state, ctx, { type: "tab", shift: false });
+    assert.equal(STEPS[state.tab], "credenciais");
+    assert.equal(state.field, credsTabOrder(state)[0]);
+  });
+
+  it("Tab no último campo das credenciais volta para a URL; Shift+Tab na URL vai ao último", async () => {
+    const state = makeTestState({ tab: tabOf("credenciais") });
+    const order = credsTabOrder(state);
+    state.field = order[order.length - 1]!;
+    const { ctx } = fakeCtx();
+    await press(state, ctx, { type: "tab", shift: false });
+    assert.equal(STEPS[state.tab], "url");
+    assert.equal(state.field, 0);
+    await press(state, ctx, { type: "tab", shift: true });
+    assert.equal(STEPS[state.tab], "credenciais");
+    assert.equal(state.field, order[order.length - 1]);
+  });
+
+  it("a URL só recebe digitação quando é a seção ativa", async () => {
+    const state = makeTestState({ tab: tabOf("credenciais") });
+    state.field = 0;
+    const { ctx } = fakeCtx();
+    await press(state, ctx, { type: "char", ch: "x" });
+    assert.equal(state.draft.url, "");
+  });
+});
+
+describe("corpo rola até o campo em foco", () => {
+  it("na F7, o último campo (grep) fica visível e aparece a seta do que ficou acima", () => {
+    const state = makeTestState({ tab: tabOf("opcoes") });
+    state.field = opcoesFieldCount() - 1;
+    const b = body(state);
+    assert.ok(b.includes(t("opcoes.grep").toUpperCase()));
+    assert.ok(b.includes("↑"));
+  });
+
+  it("na F7 com o 1º campo em foco não há seta para cima, mas há para baixo", () => {
+    const b = body(makeTestState({ tab: tabOf("opcoes") }));
+    assert.ok(!b.includes("↑"));
+    assert.ok(b.includes("↓"));
+  });
+
+  it("ao entrar na F5 a rolagem começa no título da seção", () => {
+    const lines = plain(renderParts(makeTestState({ tab: tabOf("credenciais") }), { cols: 100, rows: 30 }).body);
+    assert.ok(/F5\s+\S/.test(lines[1]!), lines[1]);
+  });
+});
+
+describe("idioma: sai da F7 e vai para a F12", () => {
+  it("a F7 não tem mais a linha de idioma e tem 11 campos", () => {
+    const b = body(makeTestState({ tab: tabOf("opcoes") }), 60);
+    assert.ok(!b.includes("PT-BR"));
+    assert.equal(opcoesFieldCount(), 11);
+  });
+
+  it("F12 alterna o idioma em qualquer tela, sem trocar de aba", async () => {
+    for (const tab of [0, 7, 9]) {
+      const state = makeTestState({ tab });
+      const { ctx, calls } = fakeCtx();
+      await press(state, ctx, { type: "f", n: 12 });
+      assert.equal(state.tab, tab);
+      assert.deepEqual(calls.locales, [getLocale() === "pt-BR" ? "en-US" : "pt-BR"]);
+    }
+  });
 });

@@ -21,17 +21,18 @@ import { detectWebhookProvider } from "../webhook.ts";
 import { loadImpedimentsReport } from "../impediments.ts";
 import { loadQuarantine } from "../quarantine.ts";
 import { loadTraceMatrix } from "../trace-matrix.ts";
+import type { StepId } from "../setup.ts";
 import type { Key } from "./keys.ts";
 import {
   applyOptionsToDraft,
   backspace,
   chaveFieldCount,
   CONSULT_VIEWS,
+  credsTabOrder,
   currentAccess,
   cycleCredsField,
   draftAsOptions,
   listRelatoriosReports,
-  modeloFieldCount,
   opcoesFieldCount,
   PROVIDERS,
   refreshReports,
@@ -50,7 +51,16 @@ export type KeyHandlerContext = {
   saveTab: (state: State) => Promise<void>;
   onEnterTab: (state: State) => Promise<void>;
   getRows?: () => number;
+  /** Grava o idioma (padrão: `saveLocale`, que escreve em data/). Os testes trocam por um falso. */
+  saveLocale?: (locale: Locale) => void;
 };
+
+/** Move o foco para a outra seção de uma estação fundida (F1↔F2, F4↔F5). */
+async function enterSection(state: State, id: StepId, field: number, ctx: KeyHandlerContext): Promise<void> {
+  state.tab = STEPS.indexOf(id);
+  state.field = field;
+  await ctx.onEnterTab(state);
+}
 
 export async function handleKey(state: State, key: Key, ctx: KeyHandlerContext): Promise<void> {
   const rows = () => ctx.getRows?.() ?? (process.stdout.rows || 30);
@@ -73,6 +83,15 @@ export async function handleKey(state: State, key: Key, ctx: KeyHandlerContext):
   }
   if (key.type === "escape" && !state.running) {
     state.confirmExit = true;
+    ctx.paint(state);
+    return;
+  }
+  if (key.type === "f" && key.n === 12) {
+    // F12 alterna o idioma em qualquer tela (antes era o primeiro campo da F7).
+    const next: Locale = getLocale() === "pt-BR" ? "en-US" : "pt-BR";
+    (ctx.saveLocale ?? saveLocale)(next);
+    state.flash = t("opcoes.localeSaved", { locale: next });
+    state.flashErr = false;
     ctx.paint(state);
     return;
   }
@@ -145,29 +164,28 @@ export async function handleKey(state: State, key: Key, ctx: KeyHandlerContext):
   }
 
   if (key.type === "tab") {
-    if (id === "credenciais") {
-      cycleCredsField(state, key.shift ? -1 : 1);
-    }
+    const dir = key.shift ? -1 : 1;
+    // Estações fundidas: ao passar do último campo de uma seção, o Tab entra na outra.
     if (id === "chave") {
       const n = chaveFieldCount(state);
-      const dir = key.shift ? -1 : 1;
-      state.field = (state.field + dir + n) % n;
-    }
-    if (id === "requisitos") {
-      const dir = key.shift ? -1 : 1;
+      const next = state.field + dir;
+      if (next >= 0 && next < n) state.field = next;
+      else await enterSection(state, "modelo", 0, ctx);
+    } else if (id === "modelo") {
+      await enterSection(state, "chave", dir > 0 ? 0 : chaveFieldCount(state) - 1, ctx);
+    } else if (id === "url") {
+      const order = credsTabOrder(state);
+      await enterSection(state, "credenciais", dir > 0 ? order[0]! : order[order.length - 1]!, ctx);
+    } else if (id === "credenciais") {
+      const order = credsTabOrder(state);
+      const i = Math.max(0, order.indexOf(state.field)) + dir;
+      if (i >= 0 && i < order.length) cycleCredsField(state, dir);
+      else await enterSection(state, "url", 0, ctx);
+    } else if (id === "requisitos") {
       state.field = (state.field + dir + reqsFieldCount()) % reqsFieldCount();
-    }
-    if (id === "webhook") {
-      const dir = key.shift ? -1 : 1;
+    } else if (id === "webhook") {
       state.field = (state.field + dir + webhookFieldCount()) % webhookFieldCount();
-    }
-    if (id === "modelo") {
-      const n = modeloFieldCount(state);
-      const dir = key.shift ? -1 : 1;
-      state.field = (state.field + dir + n) % n;
-    }
-    if (id === "opcoes") {
-      const dir = key.shift ? -1 : 1;
+    } else if (id === "opcoes") {
       state.field = (state.field + dir + opcoesFieldCount()) % opcoesFieldCount();
     }
     ctx.paint(state);
@@ -195,25 +213,6 @@ export async function handleKey(state: State, key: Key, ctx: KeyHandlerContext):
     return;
   }
 
-  if (
-    id === "modelo" &&
-    state.field === 0 &&
-    (key.type === "left" ||
-      key.type === "right" ||
-      (key.type === "char" && llmProviderFromDigit(key.ch)))
-  ) {
-    if (key.type === "char") {
-      state.draft.provider = llmProviderFromDigit(key.ch) ?? state.draft.provider;
-    } else {
-      state.draft.provider = cycleLlmProvider(state.draft.provider, key.type === "right" ? 1 : -1);
-    }
-    state.draft.llmBaseUrl = defaultBaseUrl(state.draft.provider) || state.draft.llmBaseUrl;
-    state.models = [];
-    state.flash = t("modelo.providerHint");
-    state.flashErr = false;
-    ctx.paint(state);
-    return;
-  }
 
   if (
     id === "requisitos" &&
@@ -389,29 +388,10 @@ export async function handleKey(state: State, key: Key, ctx: KeyHandlerContext):
     return;
   }
 
-  if (
-    id === "opcoes" &&
-    state.field === 0 &&
-    (key.type === "left" || key.type === "right" || (key.type === "char" && (key.ch === "1" || key.ch === "2")))
-  ) {
-    const next: Locale =
-      key.type === "char"
-        ? key.ch === "2"
-          ? "en-US"
-          : "pt-BR"
-        : getLocale() === "pt-BR"
-          ? "en-US"
-          : "pt-BR";
-    saveLocale(next);
-    state.flash = t("opcoes.localeSaved", { locale: next });
-    state.flashErr = false;
-    ctx.paint(state);
-    return;
-  }
 
   if (
     id === "opcoes" &&
-    state.field === 1 &&
+    state.field === 0 &&
     (key.type === "left" || key.type === "right" || (key.type === "char" && "1234".includes(key.ch)))
   ) {
     if (key.type === "char") state.missionStage = MISSION_STAGES[Number(key.ch) - 1]!;
@@ -422,7 +402,7 @@ export async function handleKey(state: State, key: Key, ctx: KeyHandlerContext):
   }
 
   if (id === "opcoes" && key.type === "char" && key.ch === " ") {
-    if (state.field === 2) {
+    if (state.field === 1) {
       if (!stageUses(state.missionStage, "regenerate")) {
         state.flash = t("opcoes.regenIgnored");
         state.flashErr = false;
@@ -435,23 +415,23 @@ export async function handleKey(state: State, key: Key, ctx: KeyHandlerContext):
       return;
     }
     const opts = draftAsOptions(state);
-    if (state.field === 3) applyRunAll(opts, !opts.runAll);
-    else if (state.field === 4) opts.autoResume = !opts.autoResume;
-    else if (state.field === 5) {
+    if (state.field === 2) applyRunAll(opts, !opts.runAll);
+    else if (state.field === 3) opts.autoResume = !opts.autoResume;
+    else if (state.field === 4) {
       opts.k6Enabled = !opts.k6Enabled;
       syncRunAllFlag(opts);
-    } else if (state.field === 6) {
+    } else if (state.field === 5) {
       opts.massaEnabled = !opts.massaEnabled;
       syncRunAllFlag(opts);
-    } else if (state.field === 7) {
+    } else if (state.field === 6) {
       opts.tourEnabled = !opts.tourEnabled;
       syncRunAllFlag(opts);
-    } else if (state.field === 8) {
+    } else if (state.field === 7) {
       opts.headed = !opts.headed;
       syncRunAllFlag(opts);
-    } else if (state.field === 9) {
+    } else if (state.field === 8) {
       opts.continueOnProduto = !opts.continueOnProduto;
-    } else if (state.field === 10) {
+    } else if (state.field === 9) {
       opts.retestQuarantine = !opts.retestQuarantine;
     }
     applyOptionsToDraft(state, opts);

@@ -194,6 +194,9 @@ async function saveTab(state: State): Promise<void> {
       const idx = state.models.findIndex((m) => m.id === config.llmModel);
       state.modelIndex = idx >= 0 ? idx : 0;
       state.flash = t("chave.ok", { provider: state.draft.provider, n: state.models.length });
+      // Estação LLM: com a chave validada, o foco desce para a escolha do modelo (F2).
+      state.tab = STEPS.indexOf("modelo");
+      state.field = 0;
     } else if (id === "modelo") {
       saveLlmProvider(state.draft.provider, state.draft.llmBaseUrl);
       if (!state.models.length) {
@@ -264,6 +267,9 @@ async function saveTab(state: State): Promise<void> {
     } else if (id === "url") {
       saveUrl(state.draft.url);
       state.flash = t("url.saved");
+      // Estação Alvo: com a URL gravada, o foco desce para as credenciais (F5).
+      state.tab = STEPS.indexOf("credenciais");
+      state.field = 0;
     } else if (id === "credenciais") {
       if (state.draft.credsSource === "file") {
         saveCredentialsFile(state.draft.credentialsFile);

@@ -19,6 +19,7 @@ import {
   stageUses,
   type MissionStage,
   type StepId,
+  type StepView,
 } from "../setup.ts";
 import type { RequirementSourceKind } from "../requirements/types.ts";
 import { webhookProviderLabel, type WebhookProvider } from "../webhook.ts";
@@ -53,6 +54,9 @@ import {
   SCREEN_TABS,
   SCREENS,
   screenOf,
+  stationIndexOf,
+  STATIONS,
+  STEPS,
   skippedOptionLabels,
   type State,
 } from "./state.ts";
@@ -67,9 +71,6 @@ function webhookChips(current: WebhookProvider): string[] {
   return PROVIDERS.map((p) => chip(labels[p], current === p));
 }
 
-function langChips(locale: Locale): string[] {
-  return [chip("PT-BR", locale === "pt-BR"), chip("EN-US", locale === "en-US")];
-}
 
 function providerChips(current: LlmProvider): string[] {
   return LLM_PRESETS.map((p, i) => chip(`${i + 1} ${p.label.toUpperCase()}`, current === p.id));
@@ -119,7 +120,7 @@ function mask(v: string): string {
   return `${v.slice(0, 4)}...${v.slice(-4)}`;
 }
 
-export function evidenceBlock(step: StepId, width: number): string[] {
+export function evidenceLines(step: StepId, width: number): string[] {
   const items = evidenceFor(step, 8);
   const rows: string[] = [];
   for (const e of items) {
@@ -511,8 +512,26 @@ export function renderAgenteTab(state: State, width: number, rows: number): stri
   return frame(lines, width, rows, t("tab.agente"), "heavy");
 }
 
-export function tabBody(state: State, id: StepId, width: number, bodyRows: number): string[] {
+export type BodyOpts = {
+  /** Recebe a linha do campo em foco (para a rolagem do corpo). */
+  focus?: { line: number };
+  /** false omite o bloco de evidências (seção de cima de uma estação fundida). */
+  evidence?: boolean;
+};
+
+export function tabBody(
+  state: State,
+  id: StepId,
+  width: number,
+  bodyRows: number,
+  opts: BodyOpts = {},
+): string[] {
   const lines: string[] = [];
+  const focusAt = (n: number) => {
+    if (opts.focus && state.field === n) opts.focus.line = lines.length;
+  };
+  const evidenceBlock = (step: StepId, w: number): string[] =>
+    opts.evidence === false ? [] : evidenceLines(step, w);
   const pushMuted = (s: string) => {
     for (const w of wrapVisible(s, Math.max(12, width - 2))) lines.push(`  ${ink(w, theme.muted)}`);
   };
@@ -526,13 +545,17 @@ export function tabBody(state: State, id: StepId, width: number, bodyRows: numbe
         (config.llmApiKey ? `${config.llmProvider} ${mask(config.llmApiKey)}` : t("common.notSaved")),
     );
     lines.push("");
+    focusAt(0);
     lines.push(choiceRow(t("chave.provider"), providerChips(state.draft.provider), state.field === 0, t("help.hint16")));
     lines.push("");
     if (state.draft.provider !== "cursor") {
+      focusAt(1);
       lines.push(...inputField(t("chave.baseUrl"), state.draft.llmBaseUrl, state.field === 1, width));
       lines.push("");
+      focusAt(2);
       lines.push(...inputField(t("chave.apiKey"), state.draft.chave, state.field === 2, width, true));
     } else {
+      focusAt(1);
       lines.push(...inputField(t("chave.apiKeyCursor"), state.draft.chave, state.field === 1, width, true));
     }
     lines.push("");
@@ -548,12 +571,7 @@ export function tabBody(state: State, id: StepId, width: number, bodyRows: numbe
         `${config.llmProvider} ${config.llmModel || t("common.none")}`,
     );
     lines.push("");
-    lines.push(choiceRow(t("modelo.provider"), providerChips(state.draft.provider), state.field === 0, t("help.hint16")));
-    lines.push("");
-    if (state.draft.provider !== "cursor") {
-      lines.push(...inputField(t("chave.baseUrl"), state.draft.llmBaseUrl, state.field === 1, width));
-      lines.push("");
-    }
+    // Provedor e URL base ficam só na seção da chave (F1); aqui é só a lista de modelos.
     if (state.modelsLoading) {
       lines.push(`  ${ink(spinnerFrame(state.tick), theme.info)} ${ink(t("modelo.loading"), theme.info)}`);
     } else if (!config.llmApiKey) {
@@ -580,6 +598,7 @@ export function tabBody(state: State, id: StepId, width: number, bodyRows: numbe
       slice.forEach((m, i) => {
         const abs = start + i;
         const label = m.displayName && m.displayName !== m.id ? `${m.id}  ${m.displayName}` : m.id;
+        if (abs === state.modelIndex && opts.focus) opts.focus.line = lines.length;
         lines.push(modelRow(label, abs === state.modelIndex, Math.max(24, width - 2)));
       });
     }
@@ -600,12 +619,15 @@ export function tabBody(state: State, id: StepId, width: number, bodyRows: numbe
   if (id === "requisitos") {
     pushMuted(t("reqs.intro"));
     lines.push("");
+    focusAt(0);
     lines.push(choiceRow(t("reqs.source"), reqSourceChips(state.draft.reqSourceKind), state.field === 0, t("help.hint16")));
     lines.push("");
 
     if (state.draft.reqSourceKind !== "mcp") {
+      focusAt(1);
       lines.push(...inputField(t("reqs.field"), state.draft.requisitos, state.field === 1, width));
       lines.push("");
+      focusAt(2);
       lines.push(...inputField(t("reqs.tokenField"), state.draft.gitToken, state.field === 2, width, true));
       pushMuted(gitTokenConfigured() ? t("reqs.tokenOn") : t("reqs.tokenOff"));
       pushMuted(t("reqs.tokenHint"));
@@ -616,6 +638,7 @@ export function tabBody(state: State, id: StepId, width: number, bodyRows: numbe
 
     // --- Fonte MCP ---
     const servers = listMcpServerNames();
+    focusAt(1);
     lines.push(...inputField(t("reqs.mcpServerField"), state.draft.mcpServer, state.field === 1, width));
     if (!servers.length) {
       pushMuted(t("reqs.mcpNoServers"));
@@ -666,7 +689,8 @@ export function tabBody(state: State, id: StepId, width: number, bodyRows: numbe
   if (id === "url") {
     pushMuted(t("url.intro"));
     lines.push("");
-    lines.push(...inputField(t("url.field"), state.draft.url, true, width));
+    focusAt(0);
+    lines.push(...inputField(t("url.field"), state.draft.url, state.field === 0, width));
     lines.push("");
     lines.push(...evidenceBlock(id, width));
     return lines;
@@ -676,6 +700,7 @@ export function tabBody(state: State, id: StepId, width: number, bodyRows: numbe
     const access = currentAccess(state);
     pushMuted(t("creds.intro"));
     lines.push("");
+    focusAt(0);
     lines.push(
       choiceRow(
         t("creds.source"),
@@ -690,6 +715,7 @@ export function tabBody(state: State, id: StepId, width: number, bodyRows: numbe
 
     if (state.draft.credsSource === "file") {
       lines.push("");
+      focusAt(1);
       lines.push(...inputField(t("creds.fileField"), state.draft.credentialsFile, state.field === 1, width));
       lines.push(ink(`  ${t("creds.fileHint")}`, theme.muted));
       lines.push("");
@@ -698,6 +724,7 @@ export function tabBody(state: State, id: StepId, width: number, bodyRows: numbe
     }
 
     lines.push("");
+    focusAt(1);
     lines.push(
       choiceRow(
         t("creds.count"),
@@ -708,6 +735,7 @@ export function tabBody(state: State, id: StepId, width: number, bodyRows: numbe
     );
     if (state.draft.accessCount > 1) {
       lines.push("");
+      focusAt(2);
       lines.push(
         choiceRow(
           t("creds.access"),
@@ -718,6 +746,7 @@ export function tabBody(state: State, id: StepId, width: number, bodyRows: numbe
       );
     }
     lines.push("");
+    focusAt(3);
     lines.push(
       choiceRow(
         t("creds.type"),
@@ -730,9 +759,11 @@ export function tabBody(state: State, id: StepId, width: number, bodyRows: numbe
       ),
     );
     lines.push("");
+    focusAt(4);
     lines.push(...inputField(t("creds.label"), access.label, state.field === 4, width));
     lines.push(ink(`  ${t("creds.labelHint")}`, theme.muted));
     lines.push("");
+    focusAt(5);
     lines.push(
       ...inputField(
         access.authKind === "cpf" ? t("creds.cpf") : t("creds.email"),
@@ -742,6 +773,7 @@ export function tabBody(state: State, id: StepId, width: number, bodyRows: numbe
       ),
     );
     lines.push("");
+    focusAt(6);
     lines.push(...inputField(t("creds.password"), access.senha, state.field === 6, width, true));
     lines.push("");
     lines.push(...evidenceBlock(id, width));
@@ -758,10 +790,12 @@ export function tabBody(state: State, id: StepId, width: number, bodyRows: numbe
           : t("common.off")),
     );
     lines.push("");
+    focusAt(0);
     lines.push(
       choiceRow(t("webhook.provider"), webhookChips(state.draft.webhookProvider), state.field === 0, t("help.hint12")),
     );
     lines.push("");
+    focusAt(1);
     lines.push(...inputField(t("webhook.field"), state.draft.webhook, state.field === 1, width, true));
     lines.push("");
     lines.push(...evidenceBlock(id, width));
@@ -771,48 +805,57 @@ export function tabBody(state: State, id: StepId, width: number, bodyRows: numbe
   if (id === "opcoes") {
     pushMuted(t("opcoes.intro"));
     lines.push("");
-    lines.push(choiceRow(t("opcoes.language"), langChips(getLocale()), state.field === 0, t("help.hint12")));
-    lines.push("");
     const stageParts = MISSION_STAGES.map((sid, i) => {
       const label = `${i + 1} ${t(missionStageMsgKey(sid))}`;
       return chip(label, sid === state.missionStage);
     });
-    lines.push(choiceRow(t("opcoes.stage"), stageParts, state.field === 1, t("opcoes.stageHint")));
+    focusAt(0);
+    lines.push(choiceRow(t("opcoes.stage"), stageParts, state.field === 0, t("opcoes.stageHint")));
     lines.push(ink(`  ${t(stageNoteKey(state.missionStage))}`, theme.muted));
     lines.push("");
     const regenOn = stageUses(state.missionStage, "regenerate") && state.regenerate;
+    focusAt(1);
     lines.push(
       choiceRow(
         t("opcoes.regen"),
-        [chip(regenLabel(state.missionStage, regenOn), state.field === 2)],
-        state.field === 2,
+        [chip(regenLabel(state.missionStage, regenOn), state.field === 1)],
+        state.field === 1,
         stageUses(state.missionStage, "regenerate")
           ? t("help.space")
           : `${t("help.space")} · ${t("opcoes.skipped")}`,
       ),
     );
     lines.push("");
-    lines.push(optRow(state, t("opcoes.runAll"), [state.draft.runAll ? chip(t("opcoes.runAllOn"), true) : chip(t("opcoes.runAllOff"), true)], 3, true));
+    focusAt(2);
+    lines.push(optRow(state, t("opcoes.runAll"), [state.draft.runAll ? chip(t("opcoes.runAllOn"), true) : chip(t("opcoes.runAllOff"), true)], 2, true));
     lines.push("");
-    lines.push(optRow(state, t("opcoes.autoResume"), [state.draft.autoResume ? chip(t("opcoes.resumeOn"), true) : chip(t("opcoes.resumeOff"), true)], 4, stageUses(state.missionStage, "autoResume")));
+    focusAt(3);
+    lines.push(optRow(state, t("opcoes.autoResume"), [state.draft.autoResume ? chip(t("opcoes.resumeOn"), true) : chip(t("opcoes.resumeOff"), true)], 3, stageUses(state.missionStage, "autoResume")));
     lines.push("");
-    lines.push(optRow(state, t("opcoes.k6"), [state.draft.k6Enabled ? chip(t("opcoes.k6On"), true) : chip(t("opcoes.k6Off"), true)], 5, stageUses(state.missionStage, "k6")));
+    focusAt(4);
+    lines.push(optRow(state, t("opcoes.k6"), [state.draft.k6Enabled ? chip(t("opcoes.k6On"), true) : chip(t("opcoes.k6Off"), true)], 4, stageUses(state.missionStage, "k6")));
     lines.push("");
-    lines.push(optRow(state, t("opcoes.massa"), [state.draft.massaEnabled ? chip(t("opcoes.massaOn"), true) : chip(t("opcoes.massaOff"), true)], 6, stageUses(state.missionStage, "massa")));
+    focusAt(5);
+    lines.push(optRow(state, t("opcoes.massa"), [state.draft.massaEnabled ? chip(t("opcoes.massaOn"), true) : chip(t("opcoes.massaOff"), true)], 5, stageUses(state.missionStage, "massa")));
     lines.push("");
-    lines.push(optRow(state, t("opcoes.tour"), [state.draft.tourEnabled ? chip(t("opcoes.tourOn"), true) : chip(t("opcoes.tourOff"), true)], 7, stageUses(state.missionStage, "tour")));
+    focusAt(6);
+    lines.push(optRow(state, t("opcoes.tour"), [state.draft.tourEnabled ? chip(t("opcoes.tourOn"), true) : chip(t("opcoes.tourOff"), true)], 6, stageUses(state.missionStage, "tour")));
     lines.push("");
-    lines.push(optRow(state, t("opcoes.headed"), [state.draft.headed ? chip(t("opcoes.headedOn"), true) : chip(t("opcoes.headedOff"), true)], 8, stageUses(state.missionStage, "headed")));
+    focusAt(7);
+    lines.push(optRow(state, t("opcoes.headed"), [state.draft.headed ? chip(t("opcoes.headedOn"), true) : chip(t("opcoes.headedOff"), true)], 7, stageUses(state.missionStage, "headed")));
     lines.push("");
     const prod = state.draft.continueOnProduto
       ? chip(t("opcoes.continueProdutoOn"), true)
       : chip(t("opcoes.continueProdutoOff"), true);
-    lines.push(optRow(state, t("opcoes.continueProduto"), [prod], 9, stageUses(state.missionStage, "continueOnProduto")));
+    focusAt(8);
+    lines.push(optRow(state, t("opcoes.continueProduto"), [prod], 8, stageUses(state.missionStage, "continueOnProduto")));
     lines.push("");
     const ret = state.draft.retestQuarantine ? chip(t("opcoes.retestOn"), true) : chip(t("opcoes.retestOff"), true);
-    lines.push(optRow(state, t("opcoes.retest"), [ret], 10, stageUses(state.missionStage, "retest")));
+    focusAt(9);
+    lines.push(optRow(state, t("opcoes.retest"), [ret], 9, stageUses(state.missionStage, "retest")));
     lines.push("");
-    lines.push(...inputField(t("opcoes.grep"), state.draft.grep, state.field === 11, width));
+    focusAt(10);
+    lines.push(...inputField(t("opcoes.grep"), state.draft.grep, state.field === 10, width));
     if (!stageUses(state.missionStage, "grep")) {
       lines.push(ink(`  ${t("opcoes.skipped")}`, theme.warn));
     }
@@ -822,6 +865,59 @@ export function tabBody(state: State, id: StepId, width: number, bodyRows: numbe
   }
 
   return lines;
+}
+
+/** Corta o corpo na altura útil mantendo o campo em foco à vista, com setas indicando o que ficou de fora. */
+export function scrollToFocus(lines: string[], focusLine: number, rows: number, anchor = 0): string[] {
+  if (lines.length <= rows) return lines;
+  // Prefere começar no título da seção ativa (anchor) se o foco couber a partir dali.
+  const wanted =
+    focusLine < 0
+      ? anchor - 1
+      : focusLine - anchor < rows - 6
+        ? anchor - 1
+        : focusLine - Math.floor(rows / 3);
+  const start = Math.max(0, Math.min(lines.length - rows, wanted));
+  const view = lines.slice(start, start + rows);
+  const below = lines.length - (start + rows);
+  if (start > 0) view[0] = `  ${ink(t("body.moreAbove", { n: start }), theme.muted)}`;
+  if (below > 0) view[view.length - 1] = `  ${ink(t("body.moreBelow", { n: below }), theme.muted)}`;
+  return view;
+}
+
+/** Corpo da estação da tela Configurar: uma seção por aba (duas nas estações fundidas). */
+export function configBody(state: State, steps: StepView[], width: number, bodyRows: number): string[] {
+  const station = STATIONS[stationIndexOf(state.tab)];
+  if (!station) return [];
+  const merged = station.tabs.length > 1;
+  const lines: string[] = [];
+  let focusLine = -1;
+  let anchor = 0;
+  station.tabs.forEach((tab, i) => {
+    const id = STEPS[tab]!;
+    const active = tab === state.tab;
+    if (merged) {
+      if (i > 0 && lines[lines.length - 1] !== "") lines.push("");
+      if (active) anchor = lines.length;
+      const step = steps[tab]!;
+      const title = ` F${step.f}  ${step.title.toUpperCase()} `;
+      const rule = "─".repeat(Math.max(0, Math.min(width, 72) - title.length - 4));
+      lines.push(
+        active
+          ? `  ${ink("▸", theme.accentHi)}${ink(title, theme.bold, theme.accentHi)}${ink(rule, theme.border)}`
+          : `  ${ink("·", theme.muted)}${ink(title, theme.muted)}${ink(rule, theme.border)}`,
+      );
+    }
+    const view: State = active ? state : { ...state, tab, field: -1 };
+    const focus = { line: -1 };
+    const part = tabBody(view, id, width, bodyRows, {
+      focus: active ? focus : undefined,
+      evidence: i === station.tabs.length - 1,
+    });
+    if (active) focusLine = focus.line >= 0 ? lines.length + focus.line : lines.length;
+    lines.push(...part);
+  });
+  return scrollToFocus(lines, focusLine, bodyRows, anchor);
 }
 
 export type RenderParts = { head: string[]; body: string[]; foot: string[]; rows: number };
@@ -851,7 +947,17 @@ export function renderParts(state: State, dims?: { cols?: number; rows?: number 
   const live = state.running || state.spin || state.modelsLoading;
 
   const screen = screenOf(state.tab);
-  const configSteps = steps.slice(SCREEN_TABS.configurar.first, SCREEN_TABS.configurar.last + 1);
+  const stationItems = STATIONS.map((st) => {
+    const first = st.tabs[0]!;
+    const last = st.tabs[st.tabs.length - 1]!;
+    const title =
+      st.id === "llm" ? t("station.llm") : st.id === "alvo" ? t("station.alvo") : steps[first]!.title;
+    return {
+      title,
+      keys: first === last ? `F${first + 1}` : `F${first + 1}–F${last + 1}`,
+      done: st.tabs.every((tab) => steps[tab]!.done),
+    };
+  });
   const railItems = SCREENS.map((sc) => {
     const r = SCREEN_TABS[sc];
     return {
@@ -872,7 +978,7 @@ export function renderParts(state: State, dims?: { cols?: number; rows?: number 
           wordmark(width, getLocale(), armed, required.length, state.tick, live, costChip()),
           tagline(width),
           screenRail(railItems, SCREENS.indexOf(screen), width),
-          configRail(configSteps, state.tab - SCREEN_TABS.configurar.first, width),
+          configRail(stationItems, stationIndexOf(state.tab), width),
           fill(ink("━".repeat(width), theme.border), width),
           heading,
         ]
@@ -894,7 +1000,7 @@ export function renderParts(state: State, dims?: { cols?: number; rows?: number 
         ? renderResumosTab(state, width, bodyRows)
         : current.id === "agente"
           ? renderAgenteTab(state, width, bodyRows)
-          : tabBody(state, current.id, width, bodyRows);
+          : configBody(state, steps, width, bodyRows);
   const padded = [...body];
   while (padded.length < bodyRows) padded.push("");
 

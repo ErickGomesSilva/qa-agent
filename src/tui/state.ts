@@ -62,6 +62,25 @@ export function screenOf(tab: number): Screen {
   return "configurar";
 }
 
+/**
+ * Estações da tela Configurar. F1+F2 (chave e modelo) formam a estação LLM e
+ * F4+F5 (URL e credenciais) formam a estação Alvo; as F-teclas continuam
+ * levando à seção de cada uma.
+ */
+export const STATIONS = [
+  { id: "llm", tabs: [0, 1] },
+  { id: "requisitos", tabs: [2] },
+  { id: "alvo", tabs: [3, 4] },
+  { id: "webhook", tabs: [5] },
+  { id: "opcoes", tabs: [6] },
+] as const;
+export type StationId = (typeof STATIONS)[number]["id"];
+
+/** Índice da estação da aba em STATIONS, ou -1 fora da tela Configurar. */
+export function stationIndexOf(tab: number): number {
+  return STATIONS.findIndex((st) => (st.tabs as readonly number[]).includes(tab));
+}
+
 export const PROVIDERS: WebhookProvider[] = ["discord", "slack", "teams", "generic"];
 
 export const CONSULT_VIEWS = ["relatorios", "matriz", "quarentena", "jornadas", "problemas"] as const;
@@ -167,10 +186,6 @@ export function chaveFieldCount(state: State): number {
   return state.draft.provider === "cursor" ? 2 : 3;
 }
 
-export function modeloFieldCount(state: State): number {
-  return state.draft.provider === "cursor" ? 1 : 2;
-}
-
 export function reqsFieldCount(): number {
   return 3;
 }
@@ -180,7 +195,7 @@ export function webhookFieldCount(): number {
 }
 
 export function opcoesFieldCount(): number {
-  return 12;
+  return 11;
 }
 
 export function seedState(): State {
@@ -375,15 +390,12 @@ export function activeDraft(state: State): { get: () => string; set: (v: string)
     return undefined;
   }
   if (id === "url") return { get: () => state.draft.url, set: (v) => { state.draft.url = v; } };
-  if (id === "modelo" && state.draft.provider !== "cursor" && state.field === 1) {
-    return { get: () => state.draft.llmBaseUrl, set: (v) => { state.draft.llmBaseUrl = v; } };
-  }
   if (id === "webhook") {
     if (state.field === 1) return { get: () => state.draft.webhook, set: (v) => { state.draft.webhook = v; } };
     return undefined;
   }
   if (id === "opcoes") {
-    if (state.field === 11) return { get: () => state.draft.grep, set: (v) => { state.draft.grep = v; } };
+    if (state.field === 10) return { get: () => state.draft.grep, set: (v) => { state.draft.grep = v; } };
     return undefined;
   }
   if (id === "credenciais") {
