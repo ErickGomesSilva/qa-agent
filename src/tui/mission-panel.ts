@@ -54,7 +54,7 @@ function clip(text: string, width: number): string {
 
 const PAUSE_TEXT: Record<string, string> = {
   usuario: "pausada por você (P/Esc) — Enter retoma do checkpoint",
-  orcamento: "pausada: orçamento QA_BUDGET_USD atingido — aumente e dê Enter",
+  orcamento: "pausada: orçamento QA_BUDGET_USD atingido — suba o orçamento na F8 (Tab) e dê Enter",
   aprovacao: "aguardando sua aprovação — revise e dê Enter para seguir",
 };
 

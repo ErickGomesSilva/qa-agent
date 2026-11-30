@@ -37,8 +37,8 @@ A chave da API fica na sua máquina. O runtime do agente é **local**, então al
 3. **F1**: cole a chave da API. **F2**: escolha o modelo.
 4. **F3**: aponte a pasta (ou URL Git) com os requisitos, escritos no [formato esperado](#formato-dos-requisitos).
 5. **F4**: URL da aplicação. **F5**: pelo menos um login.
-6. **F7**: escolha a etapa (Completa, Mapa+roteiro, Scripts ou Testes) e grave com Enter. **F8**: **Enter** inicia essa etapa. Acompanhe a telemetria ali e o feed do LLM na **F10**.
-7. Ao terminar, leia **F9 → 5 Problemas** (`PROBLEMAS.md`) e o bloco **Como retomar** (`RETOMAR.md`).
+6. **F7**: escolha a etapa (Completa, Mapa+roteiro, Scripts ou Testes) e grave com Enter. **F8**: **Enter** inicia essa etapa. Acompanhe a telemetria ali e o feed do LLM na **F10**. Orçamento e aprovações também ficam na F8.
+7. Ao terminar, abra **F9 Resultados** (resumo da última rodada no topo) e depois **5 Problemas** (`PROBLEMAS.md`) e o bloco **Como retomar** (`RETOMAR.md`).
 
 ## Requisitos de ambiente
 
@@ -127,20 +127,33 @@ Regras de que o parser depende:
 
 ## Abas (TUI)
 
+A TUI tem quatro telas. O trilho do topo mostra cada uma com o seu atalho; F1–F10 continuam levando direto a cada aba.
+
+| Tela | Teclas | O que tem |
+|---|---|---|
+| **Configurar** | F1–F7 | Cinco estações (subtrilho abaixo do trilho das telas): **LLM** (F1 chave + F2 modelo), **F3 Requisitos**, **Alvo** (F4 URL + F5 logins), **F6 Notificar**, **F7 Opções** |
+| **Missão** | F8 | Inicia a etapa gravada na F7, **orçamento** e **aprovações**, painel da missão e telemetria |
+| **Resultados** | F9 | Última rodada desta sessão e, abaixo, **1** relatórios · **2** matriz · **3** quarentena · **4** jornadas · **5** problemas |
+| **Feed** | F10 | Feed ao vivo do LLM (tools, texto, rounds) · **● SESSÃO ATIVA** / **○ SESSÃO ENCERRADA** · **End** segue ao vivo · **C** limpa |
+
 | Tecla | Aba | Função |
 |---|---|---|
-| F1 | Chave | Chave de API: Cursor, OpenAI, Claude, OpenRouter, Groq ou Custom (compatível OpenAI) |
-| F2 | Modelo | Modelos da chave escolhida |
+| F1 | Chave | Provedor (Cursor, OpenAI, Claude, OpenRouter, Groq, Custom compatível OpenAI), URL base e chave de API |
+| F2 | Modelo | Lista de modelos da chave (mesma estação da F1: o provedor é escolhido uma vez só, na F1) |
 | F3 | Requisitos | Fonte **Local / Git / MCP** (teclas 1/2/3) |
 | F4 | URL | Aplicação sob teste |
-| F5 | Login | 1–10 contas ou arquivo `.md` / `.json` |
+| F5 | Login | 1–10 contas ou arquivo `.md` / `.json` (mesma estação da F4) |
 | F6 | Webhook | Opcional; avisa bug confirmado na aplicação (não erro de teste) |
-| F7 | Opções | Etapa (**1–4**), **Refazer**, rodar tudo, k6, massa, jornada, headed, grep, idioma, seguir após PRODUTO, retestar quarentena |
-| F8 | Missão | Só inicia a etapa gravada na F7 e mostra telemetria. Não muda configuração |
-| F9 | Consulta | **1** relatórios · **2** matriz · **3** quarentena · **4** jornadas · **5** problemas |
-| F10 | Agente | Feed ao vivo do LLM (tools, texto, rounds) · indica **● SESSÃO ATIVA** / **○ SESSÃO ENCERRADA** com duração · **End** segue ao vivo · **C** limpa |
+| F7 | Opções | Etapa (**1–4**), **Refazer**, rodar tudo, k6, massa, jornada, headed, seguir após PRODUTO, retestar quarentena, grep |
+| F8 | Missão | **Tab** percorre Iniciar → Orçamento → Aprovar roteiro → Aprovar specs. Enter em Iniciar roda a etapa gravada na F7 |
+| F9 | Resultados | Resumo da última rodada e as cinco visões acima |
+| F10 | Feed | Feed do agente |
 
-Enter grava a aba. Na F8, Enter inicia a etapa que está na F7. **P** ou **Esc** durante a rodada pausa no próximo checkpoint; **Esc** com a rodada parada sai do TUI; **Ctrl+C** encerra o processo. Sem TTY a ferramenta cai no `qaagent --plain`.
+- **Enter** grava a seção em foco. Numa estação fundida, **Tab** depois do último campo passa para a outra seção, e Enter na F1 (chave) ou na F4 (URL) grava e leva o foco para a F2 (modelo) ou a F5 (logins).
+- Abas longas rolam acompanhando o campo em foco; "↑/↓ mais N linha(s)" indica o que está fora da tela.
+- **F12** troca o idioma (PT-BR / EN-US) em qualquer tela. Não é mais um campo da F7.
+- **P** ou **Esc** durante a rodada pausa no próximo checkpoint. **Esc** com a rodada parada pergunta "Sair do QA Agent?" (Enter, S ou Y sai; outra tecla cancela). **Ctrl+C** sai na hora.
+- Sem TTY a ferramenta cai no `qaagent --plain`.
 
 **F3 — Git:** GitHub, Gitea/Forgejo/Codeberg (`/src/branch/…`), Azure DevOps (`_git/…?path=`), GitLab (`/-/tree/…`), Bitbucket ou `https://host/repo.git docs/requisitos`. Repo privado: **Tab** no segundo campo da F3 e cole o token — a ferramenta grava `QA_GIT_TOKEN` no `.env` (não cole o PAT na URL). O clone fica em `data/cache/git/` e atualiza a cada missão.
 
@@ -181,8 +194,8 @@ Cada rodada grava `scripts/falhas/ESTADO.json`: as **fases** (checkpoints) e as 
 - **Retomar sem pagar de novo.** Unidade concluída com a mesma entrada (hash) não roda outra vez. Se a geração cair no meio, o próximo Enter gera **só** as US que faltaram, sem precisar de **Refazer**.
 - **Corretor de trecho.** Quando a triagem diz TESTE, o orquestrador reexecuta **só aquele caso**. Se ainda falhar, um sub-agente `corretor-trecho` recebe apenas o `test()` que falhou, o erro, o CA e o retrato da tela (`error-context.md`) e corrige com edição pontual. Depois de `TESTE_RESUME_LIMIT` tentativas, o caso vai para a quarentena.
 - **Delegar.** Os agentes de geração (sem roteiro), de RN e de aprofundamento têm a ferramenta `delegar`: passam uma parte grande do trabalho a um especialista (`gerador-us`, `corretor-trecho`, `leitor`) e recebem só um resumo. Só um nível de delegação, no máximo `QA_MAX_DELEGACOES` por sessão.
-- **Orçamento.** `QA_BUDGET_USD` pausa a rodada no próximo checkpoint quando o custo estimado chega no limite. Aumente o valor e dê Enter para retomar.
-- **Aprovação.** `QA_APROVAR=roteiro,specs` pausa antes de gerar specs e/ou antes do Playwright para você revisar. O próximo Enter (com o mesmo conteúdo) conta como aprovado.
+- **Orçamento.** `QA_BUDGET_USD` pausa a rodada no próximo checkpoint quando o custo estimado chega no limite. Defina na **F8 → Orçamento** (Tab, digite o valor, Enter; vazio = sem teto) ou no `.env` e dê Enter em Iniciar para retomar.
+- **Aprovação.** `QA_APROVAR=roteiro,specs` pausa antes de gerar specs e/ou antes do Playwright para você revisar. Ligue ou desligue cada pausa na **F8** (Tab, Espaço) ou no `.env`. O próximo Enter (com o mesmo conteúdo) conta como aprovado.
 
 ### Custo
 
@@ -370,8 +383,8 @@ Escuta em `127.0.0.1:8787`. `POST /v1/runs` aceita `{ requisitosPath, baseUrl, a
 | `qaagent --clean` falha com "Sem TTY" | Adicione `--yes` |
 | A suíte para com AMBIENTE | Leia `AVISO-AMBIENTE.md`; é problema de infra / ferramenta, não bug do app |
 | Claude devolve `messages HTTP 400` sobre `temperature` | Atualize: a ferramenta não envia mais `temperature` para o Claude. Em outros provedores, só com `LLM_TEMPERATURE` |
-| Rodada parou com "orçamento atingido" | Aumente `QA_BUDGET_USD` (ou deixe vazio) e dê Enter na F8: retoma do checkpoint |
-| Rodada parou "aguardando aprovação" | `QA_APROVAR` está ligado: revise o arquivo indicado e dê Enter na F8 |
+| Rodada parou com "orçamento atingido" | F8: Tab até **Orçamento**, aumente (ou deixe vazio) e dê Enter; depois Enter em **Iniciar** retoma do checkpoint |
+| Rodada parou "aguardando aprovação" | Uma aprovação da F8 está ligada: revise o arquivo indicado e dê Enter em **Iniciar** (ou desligue a pausa na F8) |
 
 ## Cobrança
 

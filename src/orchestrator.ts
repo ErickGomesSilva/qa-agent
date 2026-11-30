@@ -239,7 +239,7 @@ function finishUserPause(
   run.status = "paused_user";
   run.error = reason === "orcamento" ? `Pausa por orçamento: ${detail ?? ""}` : "Pausa solicitada pelo usuário";
   if (reason === "orcamento") {
-    log(`⏸ ${detail ?? "orçamento atingido"} — aumente QA_BUDGET_USD e dê Enter para retomar do checkpoint`);
+    log(`⏸ ${detail ?? "orçamento atingido"} — suba o orçamento na Missão (F8, Tab) ou em QA_BUDGET_USD e dê Enter para retomar do checkpoint`);
   }
   finishMission("pausada", { motivo: reason, fase: currentPhaseId, at: new Date().toISOString(), detalhe: detail });
   log("pausa: interrompendo no checkpoint — gravando CONTINUAR.md");

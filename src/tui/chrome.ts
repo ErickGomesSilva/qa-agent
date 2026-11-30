@@ -11,6 +11,7 @@ import {
   padVisible,
   spinnerFrame,
   theme,
+  truncateVisible,
   visibleWidth,
 } from "./theme.ts";
 
@@ -43,21 +44,56 @@ export function tagline(width: number): string {
   return fill(ink(`  ${t("header.tagline")}`, theme.muted), width);
 }
 
-export function tabRail(steps: StepView[], active: number, width: number): string {
-  const bits = steps.map((st, i) => {
-    const lamp =
-      st.id === "app" || st.id === "resumos" || st.id === "agente"
-        ? "▸"
-        : st.done
-          ? ink("◆", theme.ok)
-          : ink("○", theme.warn);
-    const label = ` F${st.f} ${st.title.toUpperCase()} `;
-    const body = `${lamp}${label}`;
-    if (i === active) return ink(body, theme.invert, theme.accentHi);
-    return ink(body, theme.fg);
-  });
-  const joined = bits.join("");
-  return fill(` ${joined}`, width);
+export type ScreenRailItem = {
+  title: string;
+  /** Atalho exibido, ex.: "F1–F7" ou "F8". */
+  keys: string;
+  /** undefined = tela sem status (Missão, Resultados, Feed). */
+  done?: boolean;
+};
+
+function lampOf(done: boolean | undefined): string {
+  if (done === undefined) return "▸";
+  return done ? ink("◆", theme.ok) : ink("○", theme.warn);
+}
+
+/** Escolhe a primeira variante que cabe; se nenhuma couber, corta a última com reticências. */
+function fitRail(variants: string[], width: number): string {
+  const room = Math.max(1, width - 1);
+  for (const v of variants) {
+    if (visibleWidth(v) <= room) return fill(` ${v}`, width);
+  }
+  return fill(` ${truncateVisible(variants[variants.length - 1]!, room)}${theme.reset}`, width);
+}
+
+/** Trilho principal: as 4 telas (Configurar, Missão, Resultados, Feed) com o atalho de cada uma. */
+export function screenRail(items: ScreenRailItem[], active: number, width: number): string {
+  const build = (withKeys: (i: number) => boolean, withLamp = true) =>
+    items
+      .map((it, i) => {
+        const keys = withKeys(i) ? ` ${it.keys}` : "";
+        const lamp = withLamp ? `${lampOf(it.done)} ` : "";
+        const body = ` ${lamp}${it.title.toUpperCase()}${keys} `;
+        return i === active ? ink(body, theme.invert, theme.accentHi) : ink(body, theme.fg);
+      })
+      .join(ink("│", theme.border));
+  return fitRail(
+    [build(() => true), build((i) => i === active), build(() => false), build(() => false, false)],
+    width,
+  );
+}
+
+/** Subtrilho da tela Configurar: as estações (F1–F2 LLM, F3, F4–F5 Alvo, F6, F7) com o status de cada uma. */
+export function configRail(items: ScreenRailItem[], active: number, width: number): string {
+  const build = (full: (i: number) => boolean) =>
+    items
+      .map((it, i) => {
+        const label = full(i) ? ` ${it.keys} ${it.title.toUpperCase()} ` : ` ${it.keys} `;
+        const body = `${lampOf(it.done)}${label}`;
+        return i === active ? ink(body, theme.invert, theme.accentHi) : ink(body, theme.muted);
+      })
+      .join("");
+  return fitRail([build(() => true), build((i) => i === active), build(() => false)], width);
 }
 
 export function stepHeading(step: StepView, isMission: boolean, width: number): string {
