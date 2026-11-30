@@ -1,4 +1,5 @@
 import type { LlmProvider } from "../llm/types.ts";
+import type { OrchestratorRun } from "../types.ts";
 import { costChip, missionPanelLines } from "./mission-panel.ts";
 import { budgetUsd, formatUsd, usageSnapshot, formatTotals } from "../llm/usage.ts";
 import { gatesEnabled } from "../mission-state.ts";
@@ -283,9 +284,34 @@ export function boardLines(state: State, width: number): string[] {
   return lines;
 }
 
+/** Resumo da última rodada desta sessão, no topo da tela Resultados. */
+export function lastRunLines(run: OrchestratorRun, width: number): string[] {
+  const ok = run.status === "passed" || run.status.endsWith("_complete");
+  const lines: string[] = [
+    `  ${ink(ok ? "◆" : "○", ok ? theme.ok : theme.warn)} ${ink(t("results.lastRun", { status: run.status, rounds: run.rounds }), theme.accentHi, theme.bold)}`,
+  ];
+  if (run.playwright) {
+    const st = run.playwright.stats;
+    const total = st.expected + st.unexpected + st.skipped + (st.flaky ?? 0);
+    lines.push(
+      ink(`    ${t("app.playwrightStats", { passed: st.expected, failed: st.unexpected, skipped: st.skipped, total })}`, theme.fg),
+    );
+  }
+  const cost = usageSnapshot().total;
+  const parts = [
+    t("results.stuck", { n: run.stuckCases?.length ?? 0 }),
+    t("results.produto", { n: run.productFindings?.length ?? 0 }),
+  ];
+  if (cost.calls > 0) parts.push(t("results.cost", { cost: formatUsd(cost.costUsd) }));
+  lines.push(ink(`    ${parts.join("   ·   ")}`, (run.stuckCases?.length || run.productFindings?.length) ? theme.warn : theme.muted));
+  return lines.map((l) => truncateVisible(l, width + 2));
+}
+
 export function renderResumosTab(state: State, width: number, rows: number): string[] {
   const inner = Math.max(12, width - 4);
   const lines: string[] = [];
+  /** Linha do item selecionado, para a rolagem manter o item à vista. */
+  let focusLine = -1;
 
   if (state.reportView) {
     const rv = state.reportView;
@@ -304,13 +330,17 @@ export function renderResumosTab(state: State, width: number, rows: number): str
     const end = Math.min(rv.scroll + slice.length, rv.lines.length);
     lines.push("");
     lines.push(ink(`  ${t("reports.viewScroll", { from: rv.scroll + 1, to: end, total: rv.lines.length })}`, theme.muted));
-    return frame(lines, width, rows, t("tab.resumos"), "heavy");
+    return frame(scrollToFocus(lines, focusLine, rows - 2), width, rows, t("tab.resumos"), "heavy");
   }
 
   for (const w of wrapVisible(t("reports.intro"), inner)) {
     lines.push(ink(`  ${w}`, theme.muted));
   }
   lines.push("");
+  if (state.lastRun) {
+    lines.push(...lastRunLines(state.lastRun, inner));
+    lines.push("");
+  }
   lines.push(
     choiceRow(
       t("consult.view"),
@@ -358,6 +388,7 @@ export function renderResumosTab(state: State, width: number, rows: number): str
           item.severity === "bloqueio" || item.severity === "falha" || item.severity === "produto"
             ? theme.warn
             : theme.muted;
+        if (selected) focusLine = lines.length;
         lines.push(
           `  ${mark} ${ink(`[${item.severity}]`, tone)} ${ink(id, selected ? theme.accentHi : theme.fg)} ${ink(item.categoria, theme.info)}`,
         );
@@ -369,7 +400,7 @@ export function renderResumosTab(state: State, width: number, rows: number): str
         }
       });
     }
-    return frame(lines, width, rows, t("tab.resumos"), "heavy");
+    return frame(scrollToFocus(lines, focusLine, rows - 2), width, rows, t("tab.resumos"), "heavy");
   }
 
   if (state.consultView === "matriz") {
@@ -406,10 +437,11 @@ export function renderResumosTab(state: State, width: number, rows: number): str
             : r.last === "stuck" || r.last === "produto" || r.last === "failed"
               ? theme.warn
               : theme.muted;
+        if (selected) focusLine = lines.length;
         lines.push(`  ${mark} ${ink(id.padEnd(22), selected ? theme.accentHi : theme.fg)} ${ink(`[${r.kind}]`, theme.info)} ${ink(lastLabel(r.last), tone)}`);
       });
     }
-    return frame(lines, width, rows, t("tab.resumos"), "heavy");
+    return frame(scrollToFocus(lines, focusLine, rows - 2), width, rows, t("tab.resumos"), "heavy");
   }
 
   if (state.consultView === "quarentena") {
@@ -421,11 +453,12 @@ export function renderResumosTab(state: State, width: number, rows: number): str
         const selected = i === state.consultIndex;
         const mark = selected ? ink("▸", theme.accentHi) : ink("★", theme.warn);
         const id = [c.us, c.ca].filter(Boolean).join(" ") || c.title.slice(0, 40);
+        if (selected) focusLine = lines.length;
         lines.push(`  ${mark} ${ink(id, selected ? theme.accentHi : theme.warn)}`);
         lines.push(ink(`      ${c.reason}`, theme.muted));
       });
     }
-    return frame(lines, width, rows, t("tab.resumos"), "heavy");
+    return frame(scrollToFocus(lines, focusLine, rows - 2), width, rows, t("tab.resumos"), "heavy");
   }
 
   if (state.consultView === "jornadas") {
@@ -442,7 +475,7 @@ export function renderResumosTab(state: State, width: number, rows: number): str
     for (const r of jrows) {
       lines.push(`  ${ink("·", theme.muted)} ${ink(r.title.slice(0, inner - 8), theme.fg)} ${ink(lastLabel(r.last), theme.info)}`);
     }
-    return frame(lines, width, rows, t("tab.resumos"), "heavy");
+    return frame(scrollToFocus(lines, focusLine, rows - 2), width, rows, t("tab.resumos"), "heavy");
   }
 
   const list = listRelatoriosReports(state.reports);
@@ -466,6 +499,7 @@ export function renderResumosTab(state: State, width: number, rows: number): str
       const title = ink(r.projectSlug.padEnd(14), selected ? theme.accentHi : theme.fg);
       const when = ink(fmtWhen(r.modifiedAt), theme.muted);
       const stats = formatReportStats(r);
+      if (selected) focusLine = lines.length;
       lines.push(`  ${mark} ${kind} ${title} ${when}`);
       if (stats) lines.push(ink(`      ${stats}`, theme.muted));
       if (selected) {
@@ -475,7 +509,7 @@ export function renderResumosTab(state: State, width: number, rows: number): str
       }
     });
   }
-  return frame(lines, width, rows, t("tab.resumos"), "heavy");
+  return frame(scrollToFocus(lines, focusLine, rows - 2), width, rows, t("tab.resumos"), "heavy");
 }
 
 export function renderAppTab(state: State, width: number, rows: number): string[] {

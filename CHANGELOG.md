@@ -4,6 +4,20 @@ All notable changes to QA Agent. Format based on [Keep a Changelog](https://keep
 
 The repository has no release tags yet: each version below is mapped from the `package.json` version at the time of the commit, and the date is the commit date.
 
+## [Unreleased]
+
+### Changed
+- TUI in four screens: **Setup** (F1–F7), **Mission** (F8), **Results** (F9) and **Feed** (F10). A screen rail sits at the top and fits 48 columns; F1–F10 still jump to the same tabs.
+- Setup has five stations: **LLM** (F1 key + F2 model) and **Target** (F4 URL + F5 logins) show both sections in one body. Tab crosses sections, and Enter on the key or URL saves and moves focus to the model or logins. The provider and base URL are chosen only on F1 (F2 no longer repeats them).
+- Long tabs (F5, F7, Results lists) scroll with the field or item in focus and show "↑/↓ N more line(s)". Before this, the last F5/F7 fields and long quarantine/journey lists fell off the screen.
+- Language moved from F7 to **F12**, which works on any screen. F7 now has 11 fields.
+- F9 is now **Results**: a summary of this session's last run on top (status, Playwright, stuck cases, PRODUCT findings, estimated cost), then the five views.
+- **Esc** while idle asks for confirmation before quitting (Enter/S/Y quits, any other key cancels). Ctrl+C still quits right away.
+
+### Added
+- F8 controls: **Budget** (`QA_BUDGET_USD`) and approval gates for **roteiro** and **specs** (`QA_APROVAR`), saved to `.env`. Editable only while no run is going; read-only during a run. Budget-pause messages now point to F8.
+- TUI integration tests for keys and rendering (screens, stations, scrolling, Esc, F12, mission controls).
+
 ## [1.10.0] — 2026-11-23
 
 ### Added

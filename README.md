@@ -37,8 +37,8 @@ Your API key stays on your machine. The agent runtime is **local**, so it can re
 3. **F1**: paste your API key. **F2**: pick a model.
 4. **F3**: point to the folder (or Git URL) with your requirements, written in the [requirement format](#requirement-format).
 5. **F4**: the app URL. **F5**: at least one login.
-6. **F7**: pick the stage (Full, Map+route, Scripts, or Tests) and press Enter to save. **F8**: press **Enter** to start that stage. Watch telemetry there and the LLM feed on **F10**.
-7. When it ends, read **F9 → 5 Problems** (`PROBLEMAS.md`) and the **How to resume** block (`RETOMAR.md`).
+6. **F7**: pick the stage (Full, Map+route, Scripts, or Tests) and press Enter to save. **F8**: press **Enter** to start that stage. Watch telemetry there and the LLM feed on **F10**. Budget and approval gates are on F8 too.
+7. When it ends, open **F9 Results** (last-run summary on top), then **5 Problems** (`PROBLEMAS.md`) and the **How to resume** block (`RETOMAR.md`).
 
 ## Requirements
 
@@ -127,20 +127,33 @@ Rules the parser relies on:
 
 ## Keyboard map (TUI)
 
+The TUI has four screens. The rail at the top shows them with their keys; F1–F10 still jump straight to each tab.
+
+| Screen | Keys | What is there |
+|---|---|---|
+| **Setup** | F1–F7 | Five stations (sub-rail below the screen rail): **LLM** (F1 key + F2 model), **F3 Reqs**, **Target** (F4 URL + F5 logins), **F6 Notify**, **F7 Options** |
+| **Mission** | F8 | Start the stage saved on F7, **budget** and **approval gates**, mission panel and telemetry |
+| **Results** | F9 | Last run of this session, then **1** reports · **2** matrix · **3** quarantine · **4** journeys · **5** problems |
+| **Feed** | F10 | Live LLM feed (tools, text, rounds) · **● SESSION ACTIVE** / **○ SESSION ENDED** · **End** follow live · **C** clear |
+
 | Key | Tab | Role |
 |---|---|---|
-| F1 | Key | API key: Cursor, OpenAI, Claude, OpenRouter, Groq, or Custom (OpenAI-compatible) |
-| F2 | Model | Models for that key |
+| F1 | Key | Provider (Cursor, OpenAI, Claude, OpenRouter, Groq, Custom OpenAI-compatible), base URL and API key |
+| F2 | Model | Model list for that key (same station as F1: the provider is chosen only once, on F1) |
 | F3 | Reqs | **Local / Git / MCP** source (keys 1/2/3) |
 | F4 | URL | App under test |
-| F5 | Login | 1–10 accounts, or a `.md` / `.json` file |
+| F5 | Login | 1–10 accounts, or a `.md` / `.json` file (same station as F4) |
 | F6 | Notify | Webhook (optional; confirmed app bugs, not test errors) |
-| F7 | Options | Stage (**1–4**), **Redo**, run all, k6, mass, tour, headed, grep, locale, continue after PRODUTO, retest quarantine |
-| F8 | Mission | Starts the stage saved on F7 and shows telemetry. It does not change configuration |
-| F9 | Consult | **1** reports · **2** matrix · **3** quarantine · **4** journeys · **5** problems |
-| F10 | Agent | Live LLM feed (tools, text, rounds) · shows **● SESSION ACTIVE** / **○ SESSION ENDED** with duration · **End** follow live · **C** clear |
+| F7 | Options | Stage (**1–4**), **Redo**, run all, k6, mass, tour, headed, continue after PRODUTO, retest quarantine, grep |
+| F8 | Mission | **Tab** walks Start → Budget → Approve roteiro → Approve specs. Enter on Start runs the stage saved on F7 |
+| F9 | Results | Last-run summary and the five views above |
+| F10 | Feed | Agent feed |
 
-Enter saves the tab. On F8, Enter starts the stage saved on F7. **P** or **Esc** during a run pauses at the next checkpoint; **Esc** while idle quits; **Ctrl+C** kills the process. Without a TTY the tool falls back to `qaagent --plain`.
+- **Enter** saves the section in focus. On a merged station, **Tab** past the last field moves to the other section, and Enter on F1 (key) or F4 (URL) saves and moves focus to F2 (model) or F5 (logins).
+- Long tabs scroll with the field in focus; "↑/↓ N more line(s)" shows what is off screen.
+- **F12** switches the language (PT-BR / EN-US) on any screen. It is no longer a field on F7.
+- **P** or **Esc** during a run pauses at the next checkpoint. **Esc** while idle asks "Quit QA Agent?" (Enter, S or Y quits; any other key cancels). **Ctrl+C** quits right away.
+- Without a TTY the tool falls back to `qaagent --plain`.
 
 **F3 — Git:** GitHub, Gitea/Forgejo/Codeberg (`/src/branch/…`), Azure DevOps (`_git/…?path=`), GitLab (`/-/tree/…`), Bitbucket, or `https://host/repo.git docs/requisitos`. Private repo: **Tab** to the second F3 field and paste the token — the tool stores `QA_GIT_TOKEN` in `.env` (do not put the PAT in the URL). The clone lives in `data/cache/git/` and is refreshed each run.
 
@@ -181,8 +194,8 @@ Every run writes `scripts/falhas/ESTADO.json`: the **phases** (checkpoints) and 
 - **Resume without paying twice.** A unit done with the same input (hash) does not run again. If generation stops midway, the next Enter generates **only** the missing US, no **Redo** needed.
 - **Snippet fixer.** When triage says TESTE, the orchestrator re-runs **only that case**. If it still fails, a `corretor-trecho` sub-agent gets only the failing `test()`, the error, the criterion and the page snapshot (`error-context.md`) and fixes it with a targeted edit. After `TESTE_RESUME_LIMIT` attempts the case goes to quarantine.
 - **Delegate.** The generation (no route file), business-rule and deepen agents have a `delegar` tool: they hand a large piece of work to a specialist (`gerador-us`, `corretor-trecho`, `leitor`) and get only a summary back. One level deep, at most `QA_MAX_DELEGACOES` per session.
-- **Budget.** `QA_BUDGET_USD` pauses the run at the next checkpoint when the estimated cost reaches it. Raise it and press Enter to resume.
-- **Approval.** `QA_APROVAR=roteiro,specs` pauses before generating specs and/or before Playwright so you can review. The next Enter (same content) counts as approval.
+- **Budget.** `QA_BUDGET_USD` pauses the run at the next checkpoint when the estimated cost reaches it. Set it on **F8 → Budget** (Tab, type the amount, Enter; empty = no cap) or in `.env`, then press Enter on Start to resume.
+- **Approval.** `QA_APROVAR=roteiro,specs` pauses before generating specs and/or before Playwright so you can review. Toggle each gate on **F8** (Tab, Space) or set it in `.env`. The next Enter (same content) counts as approval.
 
 ### Cost
 
@@ -367,6 +380,8 @@ Listens on `127.0.0.1:8787`. `POST /v1/runs` accepts `{ requisitosPath, baseUrl,
 | Specs fail at login, or log in but land on the wrong company / account | Set `E2E_LOGIN_PATH`, `E2E_HOME_PATH` and `E2E_CONTEXT` in `.env` (see [Credentials and secrets](#credentials-and-secrets)) |
 | App UI changed but the run reuses the old map | F7: stage Full or Map+route and **Redo** = yes |
 | Tests stage says there are no specs | F7: stage Scripts, then F8 Enter |
+| Run stopped with "budget reached" | F8: Tab to **Budget**, raise it (or leave empty) and press Enter; then Enter on **Start** resumes from the checkpoint |
+| Run stopped "awaiting approval" | An F8 approval gate is on: review the file shown and press Enter on **Start** (or turn the gate off on F8) |
 | `qaagent --clean` fails with "Sem TTY" | Add `--yes` |
 | Suite stops with AMBIENTE | Read `AVISO-AMBIENTE.md`; it is an infra / tool problem, not an app bug |
 

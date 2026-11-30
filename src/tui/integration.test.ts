@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { getLocale, t } from "../i18n.ts";
 import type { Key } from "./keys.ts";
 import { handleKey, type KeyHandlerContext } from "./keymap.ts";
-import { renderParts } from "./render.ts";
+import { lastRunLines, renderParts, scrollToFocus } from "./render.ts";
+import type { OrchestratorRun } from "../types.ts";
 import {
   chaveFieldCount,
   credsTabOrder,
@@ -463,5 +464,54 @@ describe("Missão: orçamento e aprovações", () => {
     const b = body(missao());
     assert.ok(b.includes("US$ 5"), b);
     assert.ok(b.includes(t("missao.gateSpecsOn")));
+  });
+});
+
+describe("Resultados (F9)", () => {
+  const run = (over: Partial<OrchestratorRun> = {}) =>
+    ({
+      id: "r1",
+      status: "passed",
+      rounds: 2,
+      playwright: { stats: { expected: 8, unexpected: 1, skipped: 2 } },
+      stuckCases: [{ title: "x", attempts: 3, reason: "travou" }],
+      productFindings: [],
+      ...over,
+    }) as unknown as OrchestratorRun;
+
+  it("a tela se chama Resultados no trilho e no quadro", () => {
+    const p = renderParts(makeTestState({ tab: tabOf("resumos") }), { cols: 100, rows: 30 });
+    assert.ok(plain(p.body)[0]!.includes(t("tab.resumos")));
+    assert.equal(t("tab.resumos"), t("screen.resultados"));
+  });
+
+  it("sem rodada nesta sessão não mostra o bloco da última rodada", () => {
+    assert.ok(!body(makeTestState({ tab: tabOf("resumos") })).includes(t("results.lastRun", { status: "passed", rounds: 2 })));
+  });
+
+  it("com rodada, o topo mostra status, Playwright, travados e achados de PRODUTO", () => {
+    const b = body(makeTestState({ tab: tabOf("resumos"), lastRun: run() }));
+    assert.ok(b.includes(t("results.lastRun", { status: "passed", rounds: 2 })));
+    assert.ok(b.includes(t("app.playwrightStats", { passed: 8, failed: 1, skipped: 2, total: 11 })));
+    assert.ok(b.includes(t("results.stuck", { n: 1 })));
+    assert.ok(b.includes(t("results.produto", { n: 0 })));
+  });
+
+  it("lastRunLines não passa da largura e funciona sem Playwright", () => {
+    for (const w of [44, 96]) {
+      for (const l of lastRunLines(run({ playwright: undefined, status: "error" }), w)) {
+        assert.ok(visibleWidth(l) <= w + 2, `${visibleWidth(l)} > ${w + 2}`);
+      }
+    }
+  });
+
+  it("scrollToFocus mantém o item selecionado à vista e indica o que ficou de fora", () => {
+    const lines = Array.from({ length: 50 }, (_, i) => `item ${i}`);
+    const view = plain(scrollToFocus(lines, 40, 10));
+    assert.equal(view.length, 10);
+    assert.ok(view.some((l) => l === "item 40"));
+    assert.ok(view[0]!.includes("↑"));
+    assert.ok(view[9]!.includes("↓"));
+    assert.deepEqual(scrollToFocus(lines.slice(0, 5), 3, 10), lines.slice(0, 5));
   });
 });
